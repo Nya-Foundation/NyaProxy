@@ -6,6 +6,9 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Update what gets installed; leave the minimum versions in
+    # pyproject.toml alone, so the package stays installable alongside others.
+    versioning-strategy: lockfile-only
     groups:
       python:
         patterns: ["*"]
@@ -14,11 +17,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    ignore:
+      # A new major of the release tool can only be tested by releasing.
+      - dependency-name: python-semantic-release/python-semantic-release
+        update-types: ["version-update:semver-major"]
     groups:
       actions:
         patterns: ["*"]
-
-  - package-ecosystem: docker
-    directory: /
-    schedule:
-      interval: monthly
