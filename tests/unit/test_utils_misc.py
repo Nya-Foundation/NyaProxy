@@ -29,7 +29,11 @@ def test_header_utils_templates_filter_and_merge_headers():
             "Connection": "close",
             "Transfer-Encoding": "chunked",
             "X-Original": "yes",
+            "Cookie": "theme=dark; nyaproxy_session=token; lang=en",
         },
+    )
+    only_session = HeaderUtils.process_headers(
+        {}, {}, original_headers={"Cookie": "nyaproxy_session=token"}
     )
 
     assert HeaderUtils.extract_required_variables(
@@ -44,6 +48,8 @@ def test_header_utils_templates_filter_and_merge_headers():
     assert "authorization" not in processed
     assert "transfer-encoding" not in processed
     assert processed["X-Original"] == "yes"
+    assert processed["Cookie"] == "theme=dark; lang=en"
+    assert "cookie" not in only_session
     assert "connection" not in processed
 
 

@@ -14,7 +14,8 @@ from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-SESSION_COOKIE = "nyaproxy_session"
+from ..common.constants import SESSION_COOKIE
+
 SESSION_TTL_SECONDS = 7200
 
 

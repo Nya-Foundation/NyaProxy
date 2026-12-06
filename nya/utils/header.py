@@ -10,7 +10,7 @@ from typing import Any
 
 from httpx import Headers
 
-from ..common.constants import EXCLUDED_REQUEST_HEADERS
+from ..common.constants import EXCLUDED_REQUEST_HEADERS, SESSION_COOKIE
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,16 @@ class HeaderUtils:
     # Compiled regex pattern for variable detection
     _VARIABLE_PATTERN = re.compile(r"\$\{\{([^}]+)\}\}")
     _EXCLUDED_HEADERS = EXCLUDED_REQUEST_HEADERS
+
+    @staticmethod
+    def _without_session_cookie(cookie_header: str) -> str:
+        """Drop NyaProxy's own session cookie, which is as good as the master key."""
+        pairs = (pair.strip() for pair in cookie_header.split(";"))
+        return "; ".join(
+            pair
+            for pair in pairs
+            if pair and pair.partition("=")[0].strip() != SESSION_COOKIE
+        )
 
     @staticmethod
     def parse_source_ip_address(headers: Headers) -> str | None:
@@ -151,10 +161,15 @@ class HeaderUtils:
                 # pass it through implicitly: APIs that use upstream bearer
                 # auth add a fresh Authorization value via ``header_templates``.
                 if (
-                    k.lower() not in HeaderUtils._EXCLUDED_HEADERS
-                    and k.lower() != "authorization"
+                    k.lower() in HeaderUtils._EXCLUDED_HEADERS
+                    or k.lower() == "authorization"
                 ):
-                    final_headers[k] = v  # This preserves the original case
+                    continue
+                if k.lower() == "cookie":
+                    v = HeaderUtils._without_session_cookie(v)
+                    if not v:
+                        continue
+                final_headers[k] = v  # This preserves the original case
 
         # Process each header template
         for header_name, template in header_templates.items():

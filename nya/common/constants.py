@@ -12,6 +12,9 @@ DEFAULT_PORT = 8080
 # API paths
 API_PATH_PREFIX = "/api/"
 
+# Cookie holding the dashboard session issued by POST /login
+SESSION_COOKIE = "nyaproxy_session"
+
 # Hop-by-hop headers belong to one transport connection and must never be
 # copied through a proxy.  ``connection`` may nominate additional headers at
 # runtime; the static names cover the standard set.
