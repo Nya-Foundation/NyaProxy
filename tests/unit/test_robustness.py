@@ -105,8 +105,9 @@ async def test_queue_workers_do_not_acquire_keys_while_idle():
     await queue._setup_endpoint_processor("example")
     await asyncio.sleep(0.05)
 
-    assert not any("_key_" in name for name in control.rate_limiters)
-    assert not any(name.endswith("_endpoint") for name in control.rate_limiters)
+    assert not any(
+        scope in ("key", "endpoint") for _, scope, _ in control.rate_limiters
+    )
 
     await cancel_worker_tasks(queue, "example")
 
@@ -177,10 +178,23 @@ def test_prunes_idle_ip_and_user_limiters_but_keeps_static_limiters():
 
     control.get_endpoint_limiter("example")
 
-    assert "example_ip_203.0.113.10" not in control.rate_limiters
-    assert "example_user_user-a" not in control.rate_limiters
-    assert "example_key_key-1" in control.rate_limiters
-    assert "example_endpoint" in control.rate_limiters
+    assert ("example", "ip", "203.0.113.10") not in control.rate_limiters
+    assert ("example", "user", "user-a") not in control.rate_limiters
+    assert ("example", "key", "key-1") in control.rate_limiters
+    assert ("example", "endpoint", "") in control.rate_limiters
+
+
+def test_key_cooldown_survives_idle_pruning_for_api_names_that_look_like_scopes():
+    """An API called ``team_user_openai`` must not have its key limiters
+    mistaken for per-user limiters and pruned along with the cool-down."""
+    control = TrafficManager(DummyConfig())
+
+    control.block_key("team_user_openai", "key-1", 300)
+    control.get_key_limiter("team_user_openai", "key-1").last_accessed -= 120
+    control._last_limiter_prune = 0
+
+    limiter = control.get_key_limiter("team_user_openai", "key-1")
+    assert limiter.blocked_until > time.time() + 200
 
 
 def test_redact_sensitive_data_masks_common_secret_fields():

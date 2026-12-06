@@ -13,19 +13,23 @@ from ..services.state import state_key
 if TYPE_CHECKING:
     from ..config.manager import ConfigManager
 
+#: (api_name, scope, identity). Scope is one of "endpoint", "key", "ip",
+#: "user"; identity is the key, IP, or user, and empty for "endpoint".
+LimiterKey = Tuple[str, str, str]
+
+#: Per-client scopes grow with traffic and are pruned when idle.
+_CLIENT_SCOPES = ("ip", "user")
+
+
+def _state_name(key: LimiterKey) -> str:
+    """Name a limiter is persisted under; stable across releases."""
+    api_name, scope, identity = key
+    return f"{api_name}_{scope}_{identity}" if identity else f"{api_name}_{scope}"
+
 
 class TrafficManager:
     """
     Provides traffic management for APIs, including load balancing and rate limiting.
-
-    Rate Limiter Name Format:
-    - `[API_NAME]_endpoint`: Rate limiter for the API endpoint
-    - `[API_NAME]_key_[KEY]`: Rate limiter for a specific API key
-    - `[API_NAME]_ip_[IP]`: Rate limiter for a specific IP address
-    - `[API_NAME]_user_[USER]`: Rate limiter for a specific User
-
-    Load Balancer Name Format:
-    - `[API_NAME]`: Load balancer for the API, containing all keys
     """
 
     def __init__(self, config: "ConfigManager"):
@@ -37,7 +41,7 @@ class TrafficManager:
         """
         self.config = config
         self.load_balancers: Dict[str, LoadBalancer] = {}
-        self.rate_limiters: Dict[str, RateLimiter] = {}
+        self.rate_limiters: Dict[LimiterKey, RateLimiter] = {}
         self._limiter_prune_interval_seconds = 60.0
         self._last_limiter_prune = 0.0
         # Limiter state carried over from a previous process, applied lazily
@@ -69,21 +73,21 @@ class TrafficManager:
             self.load_balancers[api_name] = lb
         return lb
 
-    def get_or_create_limiter(self, name: str, rate_limit) -> RateLimiter:
+    def get_or_create_limiter(self, key: LimiterKey, rate_limit) -> RateLimiter:
         """
-        Get or create a rate limiter by name.
+        Get or create the rate limiter for one scope and identity.
         """
         self._prune_idle_limiters()
-        limiter = self.rate_limiters.get(name)
+        limiter = self.rate_limiters.get(key)
         if not limiter:
             # The rate always comes from the current configuration; only the
             # consumed window and cool-down are carried over from a previous
             # run, so a limit edited across a restart takes effect.
             limiter = RateLimiter(rate_limit=rate_limit)
-            restored = self._restorable_state.pop(state_key(name), None)
+            restored = self._restorable_state.pop(state_key(_state_name(key)), None)
             if restored:
                 limiter.restore_state(restored)
-            self.rate_limiters[name] = limiter
+            self.rate_limiters[key] = limiter
         else:
             limiter.touch()
         return limiter
@@ -100,10 +104,10 @@ class TrafficManager:
         itself contains the upstream credential or a client IP.
         """
         limiters = {}
-        for name, limiter in self.rate_limiters.items():
+        for key, limiter in self.rate_limiters.items():
             state = limiter.export_state()
             if state:
-                limiters[state_key(name)] = state
+                limiters[state_key(_state_name(key))] = state
         return {"rate_limiters": limiters}
 
     def import_state(self, state: Dict[str, Any]) -> int:
@@ -135,31 +139,31 @@ class TrafficManager:
             return
 
         self._last_limiter_prune = current_time
-        stale_names = []
-        for name, limiter in self.rate_limiters.items():
-            if "_ip_" not in name and "_user_" not in name:
+        stale = []
+        for key, limiter in self.rate_limiters.items():
+            if key[1] not in _CLIENT_SCOPES:
                 continue
 
             idle_ttl = max(float(limiter.window_seconds or 0) * 2, 60.0)
             if current_time - limiter.last_accessed > idle_ttl:
-                stale_names.append(name)
+                stale.append(key)
 
-        for name in stale_names:
-            self.rate_limiters.pop(name, None)
+        for key in stale:
+            self.rate_limiters.pop(key, None)
 
     def get_ip_limiter(self, api_name: str, ip: str) -> RateLimiter:
         """
         Get or create a rate limiter for a specific IP address.
         """
         rate_limit = self.config.get_api_ip_rate_limit(api_name)
-        return self.get_or_create_limiter(f"{api_name}_ip_{ip}", rate_limit)
+        return self.get_or_create_limiter((api_name, "ip", ip), rate_limit)
 
     def get_key_limiter(self, api_name: str, key: str) -> RateLimiter:
         """
         Get or create a rate limiter for a specific API key.
         """
         return self.get_or_create_limiter(
-            f"{api_name}_key_{key}", self._key_rate_limits(api_name)
+            (api_name, "key", key), self._key_rate_limits(api_name)
         )
 
     def _key_rate_limits(self, api_name: str) -> Any:
@@ -180,14 +184,14 @@ class TrafficManager:
         Get or create a rate limiter for a specific User.
         """
         rate_limit = self.config.get_api_user_rate_limit(api_name)
-        return self.get_or_create_limiter(f"{api_name}_user_{user}", rate_limit)
+        return self.get_or_create_limiter((api_name, "user", user), rate_limit)
 
     def get_endpoint_limiter(self, api_name: str) -> RateLimiter:
         """
         Get or create a rate limiter for the API endpoint.
         """
         rate_limit = self.config.get_api_endpoint_rate_limit(api_name)
-        return self.get_or_create_limiter(f"{api_name}_endpoint", rate_limit)
+        return self.get_or_create_limiter((api_name, "endpoint", ""), rate_limit)
 
     def time_to_ip_ready(self, api_name: str, ip: str) -> float:
         """
