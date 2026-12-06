@@ -31,11 +31,11 @@ def register_metrics_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
             return _no_collector()
         try:
             return dashboard.metrics_collector.get_all_metrics()
-        except Exception as e:
-            logger.error(f"Error retrieving metrics: {str(e)}")
+        except Exception:
+            logger.exception("Error retrieving metrics")
             return JSONResponse(
                 status_code=500,
-                content={"error": f"Error retrieving metrics: {str(e)}"},
+                content={"error": "Error retrieving metrics"},
             )
 
     @app.get("/api/metrics/{api_name}")
@@ -51,11 +51,11 @@ def register_metrics_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
                     content={"error": f"No metrics found for API: {api_name}"},
                 )
             return metrics
-        except Exception as e:
-            logger.error(f"Error retrieving API metrics: {str(e)}")
+        except Exception:
+            logger.exception("Error retrieving API metrics")
             return JSONResponse(
                 status_code=500,
-                content={"error": f"Error retrieving API metrics: {str(e)}"},
+                content={"error": "Error retrieving API metrics"},
             )
 
     @app.get("/api/key-usage")
@@ -71,9 +71,9 @@ def register_metrics_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
                 if "key_usage" in api_data
             }
             return {"key_usage": key_usage}
-        except Exception as e:
-            logger.error(f"Error retrieving key usage: {str(e)}")
+        except Exception:
+            logger.exception("Error retrieving key usage")
             return JSONResponse(
                 status_code=500,
-                content={"error": f"Error retrieving key usage: {str(e)}"},
+                content={"error": "Error retrieving key usage"},
             )

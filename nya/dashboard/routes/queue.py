@@ -32,9 +32,9 @@ def register_queue_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
                 "queue_sizes": queue.get_all_queue_sizes(),
                 "waiting": queue.get_all_waiting_counts(),
             }
-        except Exception as e:
-            logger.error(f"Error retrieving queue status: {str(e)}")
+        except Exception:
+            logger.exception("Error retrieving queue status")
             return JSONResponse(
                 status_code=500,
-                content={"error": f"Error retrieving queue status: {str(e)}"},
+                content={"error": "Error retrieving queue status"},
             )

@@ -16,7 +16,6 @@ from ..common.exceptions import (
     ReachedMaxRetriesError,
     RequestExpiredError,
 )
-from ..utils.redaction import mask_secret
 from .streaming import UpstreamStreamingResponse
 
 logger = logging.getLogger(__name__)
@@ -300,8 +299,12 @@ class RequestQueue:
             return
 
         lease.block_key(blocking.duration_seconds)
+        # Named by its position in the configured list, so that no part of
+        # the credential reaches the log.
+        keys = request.settings.keys
         logger.info(
-            f"[Key Blocking] Quarantined key {mask_secret(lease.key)} "
+            f"[Key Blocking] Quarantined {request.api_name} key "
+            f"{keys.index(lease.key) + 1} of {len(keys)} "
             f"for {blocking.duration_seconds}s after upstream status {status_code}"
         )
 

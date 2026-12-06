@@ -3,6 +3,7 @@
 import logging
 import sys
 import time
+from pathlib import Path
 
 import pytest
 import yaml
@@ -127,9 +128,9 @@ def test_config_editor_websocket_requires_credentials(running):
 
 def test_dashboard_can_be_disabled(tmp_path):
     path = write_config(tmp_path)
-    config = yaml.safe_load(open(path))
+    config = yaml.safe_load(Path(path).read_text())
     config["server"]["dashboard"] = {"enabled": False}
-    open(path, "w").write(yaml.safe_dump(config))
+    Path(path).write_text(yaml.safe_dump(config))
 
     with TestClient(NyaProxyApp(config_path=path).app) as client:
         assert client.get("/dashboard/api/queue", headers=AUTH).status_code == 404
@@ -166,7 +167,8 @@ def test_config_editor_refuses_a_save_the_settings_models_reject(running):
     """A cross-field rule the JSON Schema cannot express: the save must fail
     in the editor, not be written to disk and rejected afterwards."""
     nya_app, client, _ = running
-    on_disk = open(nya_app.config.config_path).read()
+    config_file = Path(nya_app.config.config_path)
+    on_disk = config_file.read_text()
 
     response = client.put(
         "/config/api/apps/NyaProxy/config/default_settings.key_variable",
@@ -176,17 +178,17 @@ def test_config_editor_refuses_a_save_the_settings_models_reject(running):
 
     assert response.status_code == 400
     assert "missing key variable 'tokens'" in response.json()["detail"]
-    assert open(nya_app.config.config_path).read() == on_disk
+    assert config_file.read_text() == on_disk
     assert nya_app.config.api("mock").key_variable == "keys"
     assert client.get("/api/mock/v1", headers=AUTH).status_code == 200
 
 
 def test_reload_reads_edits_made_on_disk(running):
     nya_app, _, _ = running
-    path = nya_app.config.config_path
-    config = yaml.safe_load(open(path))
+    path = Path(nya_app.config.config_path)
+    config = yaml.safe_load(path.read_text())
     config["default_settings"] = {"queue": {"max_size": 7}}
-    open(path, "w").write(yaml.safe_dump(config))
+    path.write_text(yaml.safe_dump(config))
 
     nya_app.config.reload()
 

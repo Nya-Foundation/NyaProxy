@@ -57,11 +57,11 @@ def register_history_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
                 )
             ]
             return {"history": filtered_history}
-        except Exception as e:
-            logger.error(f"Error retrieving history: {str(e)}")
+        except Exception:
+            logger.exception("Error retrieving history")
             return JSONResponse(
                 status_code=500,
-                content={"error": f"Error retrieving history: {str(e)}"},
+                content={"error": "Error retrieving history"},
             )
 
     @app.get("/api/history/{api_name}")
@@ -75,11 +75,11 @@ def register_history_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
                 entry for entry in all_history if entry["api_name"] == api_name
             ]
             return {"history": api_history}
-        except Exception as e:
-            logger.error(f"Error retrieving API history: {str(e)}")
+        except Exception:
+            logger.exception("Error retrieving API history")
             return JSONResponse(
                 status_code=500,
-                content={"error": f"Error retrieving API history: {str(e)}"},
+                content={"error": "Error retrieving API history"},
             )
 
 

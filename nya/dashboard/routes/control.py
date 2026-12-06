@@ -30,11 +30,11 @@ def register_control_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
         try:
             cleared_count = await dashboard.request_queue.clear_queue(api_name)
             return {"cleared_count": cleared_count}
-        except Exception as e:
-            logger.error(f"Error clearing queue: {str(e)}")
+        except Exception:
+            logger.exception("Error clearing queue")
             return JSONResponse(
                 status_code=500,
-                content={"error": f"Error clearing queue: {str(e)}"},
+                content={"error": "Error clearing queue"},
             )
 
     @app.post("/api/queue/clear")
@@ -47,11 +47,11 @@ def register_control_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
         try:
             cleared_count = await dashboard.request_queue.clear_all_queues()
             return {"cleared_count": cleared_count}
-        except Exception as e:
-            logger.error(f"Error clearing all queues: {str(e)}")
+        except Exception:
+            logger.exception("Error clearing all queues")
             return JSONResponse(
                 status_code=500,
-                content={"error": f"Error clearing all queues: {str(e)}"},
+                content={"error": "Error clearing all queues"},
             )
 
     @app.post("/api/metrics/reset")
@@ -65,9 +65,9 @@ def register_control_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
         try:
             dashboard.metrics_collector.reset()
             return {"status": "ok", "message": "Metrics reset successfully"}
-        except Exception as e:
-            logger.error(f"Error resetting metrics: {str(e)}")
+        except Exception:
+            logger.exception("Error resetting metrics")
             return JSONResponse(
                 status_code=500,
-                content={"error": f"Error resetting metrics: {str(e)}"},
+                content={"error": "Error resetting metrics"},
             )
