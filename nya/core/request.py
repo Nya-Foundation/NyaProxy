@@ -51,8 +51,9 @@ class RequestExecutor:
         """
         Create HTTP client with optimized settings.
         """
-        proxy_timeout = self.config.get_default_timeout()
-        timeout = self._get_timeout()
+        server = self.config.settings.server
+        proxy_timeout = server.timeouts.request_timeout_seconds
+        timeout = self._get_timeout(proxy_timeout)
 
         client_kwargs = {
             "follow_redirects": True,
@@ -64,11 +65,8 @@ class RequestExecutor:
             ),
         }
 
-        # Add proxy support if configured
-        if self.config.get_proxy_enabled():
-            proxy_address = self.config.get_proxy_address()
-            if proxy_address:
-                client_kwargs["proxy"] = proxy_address
+        if server.proxy.enabled and server.proxy.address:
+            client_kwargs["proxy"] = server.proxy.address
 
         return httpx.AsyncClient(**client_kwargs)
 
@@ -96,7 +94,10 @@ class RequestExecutor:
         # record an outcome (status 0) so the active-request gauge is balanced
         # and the failure is counted — otherwise active leaks upward forever.
         try:
-            response = await self.execute_request(request, self._get_timeout(api_name))
+            timeout = self._get_timeout(
+                request.settings.timeouts.request_timeout_seconds
+            )
+            response = await self.execute_request(request, timeout)
         except Exception:
             if track:
                 self.metrics_collector.record_response(
@@ -179,15 +180,8 @@ class RequestExecutor:
         response._stream_ctx = stream
         return response
 
-    def _get_timeout(self, api_name: Optional[str] = None) -> httpx.Timeout:
-        """
-        Get timeout configuration for API.
-        """
-        timeout = (
-            self.config.get_api_default_timeout(api_name)
-            if api_name
-            else self.config.get_default_timeout()
-        )
+    @staticmethod
+    def _get_timeout(timeout: float) -> httpx.Timeout:
         return httpx.Timeout(
             connect=5.0,
             read=timeout * 0.95,

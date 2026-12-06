@@ -12,6 +12,8 @@ if TYPE_CHECKING:
     from fastapi import Request
     from starlette.datastructures import URL
 
+    from ..config.settings import ApiSettings
+
 
 class ProxyRequest:
     """
@@ -43,8 +45,11 @@ class ProxyRequest:
         self.headers: Headers = headers
         self.content: Optional[bytes] = content
 
-        # API Related metadata
+        # Set by RequestHandler.prepare_request. The settings are pinned for
+        # the life of the request, so a config reload cannot change them
+        # halfway through.
         self.api_name: Optional[str] = None
+        self.settings: "ApiSettings" = None  # type: ignore[assignment]
         self.api_key: Optional[str] = None
 
         # Path portion after the API prefix, set during preparation

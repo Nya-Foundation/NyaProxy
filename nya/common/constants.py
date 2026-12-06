@@ -5,9 +5,6 @@ Constants used throughout the NyaProxy application.
 # Default Config File Name
 DEFAULT_CONFIG_NAME = "config.yaml"
 
-# Default Config Validation Schema
-DEFAULT_SCHEMA_NAME = "schema.json"
-
 # Default Host and Port
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080

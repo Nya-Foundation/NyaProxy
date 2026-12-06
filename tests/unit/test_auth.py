@@ -6,6 +6,8 @@ Covers credential verification (``AuthManager``) and the request gate
 configured-key handling is exercised explicitly.
 """
 
+from types import SimpleNamespace
+
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -17,13 +19,10 @@ from nya.server.auth import AuthManager, AuthMiddleware
 
 
 class FakeConfig:
-    """Minimal stand-in for ConfigManager exposing only ``get_api_key``."""
+    """Minimal stand-in for ConfigManager exposing only ``server.api_key``."""
 
     def __init__(self, api_key):
-        self._api_key = api_key
-
-    def get_api_key(self):
-        return self._api_key
+        self.settings = SimpleNamespace(server=SimpleNamespace(api_key=api_key))
 
 
 def make_manager(api_key):

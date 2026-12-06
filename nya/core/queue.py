@@ -24,7 +24,6 @@ if TYPE_CHECKING:
     from starlette.responses import Response
 
     from ..common.models import ProxyRequest
-    from ..config import ConfigManager
     from ..services.metrics import MetricsCollector
     from .control import TrafficManager
 
@@ -36,14 +35,9 @@ class RequestQueue:
 
     def __init__(
         self,
-        config: "ConfigManager",
         traffic_manager: "TrafficManager",
         metrics_collector: Optional["MetricsCollector"] = None,
     ):
-        """
-        Initialize the simple queue.
-        """
-        self.config = config
         self.control = traffic_manager
         self.metrics_collector = metrics_collector
 
@@ -79,10 +73,10 @@ class RequestQueue:
         request.priority = priority or request.priority
 
         # Initialize queue and workers if needed
-        await self._setup_endpoint_processor(api_name)
+        self._setup_endpoint_processor(api_name, request.settings.queue.max_workers)
 
         # Check queue size
-        if self._queues[api_name].qsize() >= self.config.get_api_queue_size(api_name):
+        if self._queues[api_name].qsize() >= request.settings.queue.max_size:
             raise QueueFullError(api_name=api_name)
 
         # Create future and attach to request
@@ -96,20 +90,17 @@ class RequestQueue:
 
         return request.future
 
-    async def _setup_endpoint_processor(self, api_name: str) -> None:
+    def _setup_endpoint_processor(self, api_name: str, max_workers: int) -> None:
         """
-        Ensure API queue and workers are initialized.
-        """
+        Ensure the API's queue and workers exist.
 
+        Each worker handles one request at a time, so the worker count is the
+        API's concurrency limit.
+        """
         if api_name in self._queues:
             return
 
         self._queues[api_name] = asyncio.PriorityQueue()
-
-        # Start one worker task per allowed concurrent request; each worker
-        # processes a single request at a time, so worker count is the
-        # concurrency limit.
-        max_workers = self.config.get_api_max_workers(api_name) or 10
         self._worker_tasks[api_name] = [
             asyncio.create_task(self._process_api_queue(api_name))
             for _ in range(max_workers)
@@ -198,7 +189,7 @@ class RequestQueue:
                         if request._rate_limited
                         else 0.0
                     )
-                    remaining = self.config.get_api_queue_expiry(api_name) - (
+                    remaining = request.settings.queue.expiry_seconds - (
                         time.time() - request.added_at
                     )
                     if proxy_wait > max(remaining, 0.0):
@@ -347,16 +338,12 @@ class RequestQueue:
 
     def _block_key_for_status(self, request: "ProxyRequest", status_code: int) -> None:
         """Temporarily quarantine a key after a configured upstream failure."""
-        api_name = request.api_name
-        if not self.config.get_api_key_blocking_enabled(api_name):
+        blocking = request.settings.key_blocking
+        if not blocking.enabled or status_code not in blocking.status_codes:
             return
 
-        status_codes = self.config.get_api_key_blocking_status_codes(api_name)
-        if status_code not in status_codes:
-            return
-
-        duration = self.config.get_api_key_blocking_duration_seconds(api_name)
-        self.control.block_key(api_name, request.api_key, duration)
+        duration = blocking.duration_seconds
+        self.control.block_key(request.api_name, request.api_key, duration)
         logger.info(
             f"[Key Blocking] Quarantined key {mask_secret(request.api_key)} "
             f"for {duration}s after upstream status {status_code}"
@@ -368,27 +355,16 @@ class RequestQueue:
         """
         Handle user-defined retry logic.
         """
-        api_name = request.api_name
-
-        # check whether retry is enabled for this API
-        retry_enabled = self.config.get_api_retry_enabled(api_name)
-
-        if not retry_enabled:
+        retry = request.settings.retry
+        if (
+            not retry.enabled
+            or request.method.upper() not in retry.retry_request_methods
+            or status_code not in retry.retry_status_codes
+        ):
             return False
 
-        # check if request method is in retry list
-        retry_methods = self.config.get_api_retry_request_methods(api_name)
-        retry_methods = [method.upper() for method in retry_methods]
-        if request.method.upper() not in retry_methods:
-            return False
-
-        # check if response status code is in retry list
-        retry_status_codes = self.config.get_api_retry_status_codes(api_name)
-        if status_code not in retry_status_codes:
-            return False
-
-        retry_delay = self.config.get_api_retry_after_seconds(api_name)
-        self.control.block_key(api_name, request.api_key, retry_delay)
+        retry_delay = retry.retry_after_seconds
+        self.control.block_key(request.api_name, request.api_key, retry_delay)
 
         logger.debug(
             f"[Rate Limit] Marked key {mask_secret(request.api_key)} as exhausted for {retry_delay}s"
@@ -417,10 +393,8 @@ class RequestQueue:
         several requests are retrying at once.
         """
         api_name = request.api_name
-        max_retries = self.config.get_api_retry_attempts(api_name)
-        retry_delay = max(
-            retry_delay, self.config.get_api_retry_after_seconds(api_name)
-        )
+        max_retries = request.settings.retry.attempts
+        retry_delay = max(retry_delay, request.settings.retry.retry_after_seconds)
 
         if request.future.done():
             return
@@ -455,7 +429,7 @@ class RequestQueue:
         """
         Check if request has expired.
         """
-        expiry_seconds = self.config.get_api_queue_expiry(request.api_name)
+        expiry_seconds = request.settings.queue.expiry_seconds
         return time.time() - request.added_at > expiry_seconds
 
     async def clear_queue(self, api_name: str) -> int:

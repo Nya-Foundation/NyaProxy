@@ -20,7 +20,6 @@ from ..common.constants import (
     DEFAULT_CONFIG_NAME,
     DEFAULT_HOST,
     DEFAULT_PORT,
-    DEFAULT_SCHEMA_NAME,
     RELOAD_DEBOUNCE_SECONDS,
     WATCH_FILE,
 )
@@ -45,15 +44,10 @@ class NyaProxyApp:
     Main NyaProxy application class
     """
 
-    def __init__(self, config_path=None, schema_path=None):
-        """
-        Initialize the NyaProxy application
-        """
-
-        # Initialize instance variables
+    def __init__(self, config_path=None):
         self.config: ConfigManager = None
 
-        self._init_config(config_path=config_path, schema_path=schema_path)
+        self._init_config(config_path=config_path)
 
         self.core = None
         self.metrics_collector = None
@@ -63,12 +57,8 @@ class NyaProxyApp:
         # Create FastAPI app with middleware pre-configured
         self.app = self._create_main_app()
 
-    def _init_config(self, config_path=None, schema_path=None) -> None:
-        """
-        Initialize the configuration manager
-        """
+    def _init_config(self, config_path=None) -> None:
         config_path = config_path or os.environ.get("CONFIG_PATH")
-        schema_path = schema_path or os.environ.get("SCHEMA_PATH")
         remote_url = os.environ.get("REMOTE_CONFIG_URL")
         remote_api_key = os.environ.get("REMOTE_CONFIG_API_KEY")
         remote_app_name = os.environ.get("REMOTE_CONFIG_APP_NAME", "default")
@@ -76,7 +66,6 @@ class NyaProxyApp:
         try:
             config = ConfigManager(
                 config_path=config_path,
-                schema_path=schema_path,
                 remote_url=remote_url or None,
                 remote_api_key=remote_api_key or None,
                 remote_app_name=remote_app_name or None,
@@ -99,22 +88,14 @@ class NyaProxyApp:
             version=__version__,
         )
 
-        allow_origins = self.config.get_cors_allow_origins()
-        allow_methods = self.config.get_cors_allow_methods()
-        allow_headers = self.config.get_cors_allow_headers()
-        allow_credentials = self.config.get_cors_allow_credentials()
-
-        logger.info(
-            f"CORS settings: origins={allow_origins}, methods={allow_methods}, headers={allow_headers}, credentials={allow_credentials}"
-        )
-
-        # Add CORS middleware
+        cors = self.config.settings.server.cors
+        logger.info(f"CORS settings: {cors}")
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=allow_origins,
-            allow_credentials=allow_credentials,
-            allow_methods=allow_methods,
-            allow_headers=allow_headers,
+            allow_origins=cors.allow_origins,
+            allow_credentials=cors.allow_credentials,
+            allow_methods=cors.allow_methods,
+            allow_headers=cors.allow_headers,
         )
 
         # Add auth middleware
@@ -162,14 +143,14 @@ class NyaProxyApp:
             """
             Get information about the proxy.
             """
-            apis = {}
-            if self.config:
-                for name, config in self.config.get_apis().items():
-                    apis[name] = {
-                        "name": config.get("name", name),
-                        "endpoint": config.get("endpoint", ""),
-                        "aliases": config.get("aliases", []),
-                    }
+            apis = {
+                name: {
+                    "name": api.name,
+                    "endpoint": api.endpoint,
+                    "aliases": api.aliases,
+                }
+                for name, api in self.config.settings.apis.items()
+            }
 
             return {"status": "running", "version": __version__, "apis": apis}
 
@@ -202,12 +183,11 @@ class NyaProxyApp:
         req = await ProxyRequest.from_request(request)
         return await self.core.handle_request(req)
 
-    def _server_address(self):
-        """
-        Resolve the effective host/port, preferring the launcher's env overrides.
-        """
-        host = os.environ.get("SERVER_HOST") or self.config.get_host()
-        port = os.environ.get("SERVER_PORT") or self.config.get_port()
+    @staticmethod
+    def _server_address():
+        """The bind address chosen by the launcher (CLI, then environment)."""
+        host = os.environ.get("SERVER_HOST") or DEFAULT_HOST
+        port = os.environ.get("SERVER_PORT") or DEFAULT_PORT
         return host, port
 
     def _warn_if_unauthenticated(self):
@@ -263,12 +243,8 @@ class NyaProxyApp:
         """
         Initialize logging.
         """
-        log_config = self.config.get_logging_config()
-        configure_logging(
-            level=log_config.get("level", "INFO"),
-            log_file=log_config.get("log_file", "app.log"),
-            enabled=log_config.get("enabled", True),
-        )
+        log = self.config.settings.server.logging
+        configure_logging(level=log.level, log_file=log.log_file, enabled=log.enabled)
 
     def init_metrics_collector(self) -> None:
         """
@@ -280,12 +256,6 @@ class NyaProxyApp:
         """
         Initialize the core proxy handler.
         """
-        if not self.config:
-            raise RuntimeError(
-                "Config manager must be initialized before proxy handler"
-            )
-
-        # Use the service factory to create the core
         core = NyaProxyCore(
             config=self.config,
             metrics_collector=self.metrics_collector,
@@ -297,28 +267,13 @@ class NyaProxyApp:
         """
         Initialize and mount configuration web server if available.
         """
-        if not self.config:
-            logger.warning("Config manager not initialized, config server disabled")
-            return False
-
-        if not hasattr(self.config, "server") or not hasattr(self.config.server, "app"):
-            logger.warning("Configuration web server not available")
+        orchestrator = self.config.orchestrator
+        if orchestrator is None:
+            logger.info("Config UI disabled: configuration is served remotely")
             return False
 
         host, port = self._server_address()
-        remote_url = os.environ.get("REMOTE_CONFIG_URL")
-
-        if remote_url:
-            logger.info(
-                "Configuration web server disabled since remote config url is set"
-            )
-            return False
-
-        # Get the config server app and apply auth middleware before mounting
-        config_app = self.config.server.app
-
-        # Mount the config server app
-        self.app.mount("/config", config_app, name="config_app")
+        self.app.mount("/config", orchestrator.app, name="config_app")
 
         logger.info(
             f"Configuration web server mounted at http://{host}:{port}/config/ui"
@@ -329,11 +284,7 @@ class NyaProxyApp:
         """
         Initialize and mount dashboard if enabled.
         """
-        if not self.config:
-            logger.warning("Config manager not initialized, dashboard disabled")
-            return False
-
-        if not self.config.get_dashboard_enabled():
+        if not self.config.settings.server.dashboard.enabled:
             logger.info("Dashboard disabled in configuration")
             return False
 
@@ -368,8 +319,7 @@ class NyaProxyApp:
         """
         Set up routes for proxying requests
         """
-        if logger:
-            logger.info("Setting up generic proxy routes")
+        logger.info("Setting up generic proxy routes")
 
         @self.app.api_route(
             "/api/{path:path}",
@@ -548,14 +498,10 @@ def main():
     remote_api_key = args.remote_api_key or os.environ.get("REMOTE_CONFIG_API_KEY")
     remote_app_name = args.remote_app_name or os.environ.get("REMOTE_CONFIG_APP_NAME")
     config_path = requested_config
-    schema_path = None
 
     import importlib.resources as pkg_resources
 
     import nya
-
-    with pkg_resources.path(nya, DEFAULT_SCHEMA_NAME) as default_schema:
-        schema_path = str(default_schema)
 
     check_config = getattr(args, "check_config", False)
 
@@ -586,7 +532,6 @@ def main():
                 f"No config file provided, create default configuration at {config_path}"
             )
 
-    os.environ["SCHEMA_PATH"] = schema_path
     os.environ["SERVER_HOST"] = host
     os.environ["SERVER_PORT"] = str(port)
 
@@ -604,7 +549,6 @@ def main():
     if check_config:
         ConfigManager(
             config_path=config_path,
-            schema_path=schema_path,
             remote_url=remote_url or None,
             remote_api_key=remote_api_key or None,
             remote_app_name=remote_app_name or None,

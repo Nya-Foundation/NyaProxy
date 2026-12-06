@@ -17,7 +17,7 @@ from nya.core.queue import RequestQueue
 from nya.services.limit import RateLimiter
 from nya.utils.header import HeaderUtils
 
-from .core_helpers import CoreConfig, make_request
+from .core_helpers import CoreConfig, bind, make_request
 
 # --------------------------------------------------------------------------
 # RateLimiter.block_for on unlimited limiters (key cool-down after 429)
@@ -61,7 +61,7 @@ def test_clear_resets_block():
 def test_traffic_manager_blocks_key_without_key_rate_limit():
     config = CoreConfig()
     config.key_rate_limit = "0"
-    config.get_api_key_rate_limit = lambda api_name: "0"
+    config.key_rate_limits = ["0"]
     control = TrafficManager(config)
 
     control.block_key("mock", "key-a", 30)
@@ -100,8 +100,8 @@ def test_parse_source_ip_still_accepts_valid_values():
 
 def test_weighted_strategy_uses_configured_key_weights():
     config = CoreConfig()
-    config.get_api_load_balancing_strategy = lambda api_name: "weighted"
-    config.get_api_key_weights = lambda api_name: [1, 0]
+    config.strategy = "weighted"
+    config.key_weights = [1, 0]
     control = TrafficManager(config)
 
     lb = control.get_load_balancer("mock")
@@ -114,14 +114,14 @@ def test_weighted_strategy_uses_configured_key_weights():
 def test_fastest_response_receives_recorded_times():
     """The queue records response times so fastest_response has data."""
     config = CoreConfig()
-    config.get_api_load_balancing_strategy = lambda api_name: "fastest_response"
+    config.strategy = "fastest_response"
     control = TrafficManager(config)
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
     queue._queues["mock"] = asyncio.PriorityQueue()
 
     async def run():
         request = make_request()
-        request.api_name = "mock"
+        bind(request, config)
         request.api_key = "key-a"
         request.future = asyncio.Future()
         queue.register_processor(
@@ -144,7 +144,7 @@ def test_fastest_response_receives_recorded_times():
 async def test_clear_all_queues_clears_every_api():
     config = CoreConfig()
     control = TrafficManager(config)
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
 
     for api_name in ("mock", "other"):
         queue._queues[api_name] = asyncio.PriorityQueue()
@@ -164,7 +164,7 @@ async def test_worker_skips_request_with_cancelled_future():
     """A client that timed out must not consume upstream quota."""
     config = CoreConfig()
     control = TrafficManager(config)
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
     queue._queues["mock"] = asyncio.PriorityQueue()
 
     calls = []
@@ -176,7 +176,7 @@ async def test_worker_skips_request_with_cancelled_future():
     queue.register_processor(processor)
 
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request.api_key = "key-a"
     request.future = asyncio.Future()
     request.future.cancel()
@@ -194,11 +194,11 @@ async def test_retry_does_not_block_the_worker(monkeypatch):
     config.retry_after = 0.2
     config.retry_attempts = 3
     control = TrafficManager(config)
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
     queue._queues["mock"] = asyncio.PriorityQueue()
 
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request.api_key = "key-a"
     request.future = asyncio.Future()
     request.attempts = 1

@@ -11,66 +11,24 @@ from nya.core.handler import RequestHandler
 from nya.core.queue import RequestQueue
 from nya.core.request import RequestExecutor
 from nya.utils.redaction import redact_sensitive_data
+from tests.unit.core_helpers import CoreConfig, bind
 
 
-class DummyConfig:
+class DummyConfig(CoreConfig):
+    api_name = "example"
+
     def __init__(self):
+        super().__init__()
+        self.key_variable = "keys"
         self.keys = ["key-1"]
-        self.header_config = {"X-Static": "nyaproxy"}
-        self.key_concurrency = True
-
-    def get_api_load_balancing_strategy(self, api_name):
-        return "round_robin"
-
-    def get_api_key_variable(self, api_name):
-        return "keys"
-
-    def get_api_key_weights(self, api_name):
-        return []
-
-    def get_api_variable_values(self, api_name, variable_name):
-        if variable_name == "keys":
-            return self.keys
-        return []
-
-    def get_api_endpoint_rate_limit(self, api_name):
-        return "0"
-
-    def get_api_key_rate_limit(self, api_name):
-        return "1/m"
-
-    def get_api_ip_rate_limit(self, api_name):
-        return "1/s"
-
-    def get_api_user_rate_limit(self, api_name):
-        return "1/s"
-
-    def get_api_key_concurrency(self, api_name):
-        return self.key_concurrency
-
-    def get_api_queue_size(self, api_name):
-        return 10
-
-    def get_api_max_workers(self, api_name):
-        return 2
-
-    def get_api_queue_expiry(self, api_name):
-        return 5
-
-    def get_api_retry_enabled(self, api_name):
-        return False
-
-    def get_api_custom_headers(self, api_name):
-        return self.header_config
-
-    def get_api_default_timeout(self, api_name=None):
-        return 30
-
-    def get_proxy_enabled(self):
-        return False
-
-    def get_default_timeout(self):
-        return 30
+        self.headers = {"X-Static": "nyaproxy"}
+        self.key_rate_limits = ["1/m"]
+        self.ip_rate_limit = "1/s"
+        self.user_rate_limit = "1/s"
+        self.max_workers = 2
+        self.queue_expiry = 5
+        self.timeout = 30
+        self.server_timeout = 30
 
 
 def make_request() -> ProxyRequest:
@@ -81,7 +39,7 @@ def make_request() -> ProxyRequest:
         content=b"{}",
         ip="127.0.0.1",
     )
-    request.api_name = "example"
+    bind(request, DummyConfig())
     request.url = "https://upstream.test/messages"
     request.user = "proxy-key"
     request.future = asyncio.Future()
@@ -100,9 +58,9 @@ async def cancel_worker_tasks(queue: RequestQueue, api_name: str) -> None:
 async def test_queue_workers_do_not_acquire_keys_while_idle():
     config = DummyConfig()
     control = TrafficManager(config)
-    queue = RequestQueue(config=config, traffic_manager=control)
+    queue = RequestQueue(traffic_manager=control)
 
-    await queue._setup_endpoint_processor("example")
+    queue._setup_endpoint_processor("example", 2)
     await asyncio.sleep(0.05)
 
     assert not any(
@@ -131,7 +89,7 @@ async def test_acquire_key_records_selection_atomically():
 async def test_clear_queue_drains_pending_requests_without_stopping_workers():
     config = DummyConfig()
     control = TrafficManager(config)
-    queue = RequestQueue(config=config, traffic_manager=control)
+    queue = RequestQueue(traffic_manager=control)
     api_name = "example"
     queue._queues[api_name] = asyncio.PriorityQueue()
     worker = asyncio.create_task(asyncio.sleep(10))

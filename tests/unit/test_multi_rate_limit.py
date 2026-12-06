@@ -93,7 +93,7 @@ def test_release_refunds_every_window():
 
 def test_traffic_manager_uses_multi_window_key_limits():
     config = CoreConfig()
-    config.get_api_key_rate_limits = lambda api_name: ["100/m", "1/d"]
+    config.key_rate_limits = ["100/m", "1/d"]
     control = TrafficManager(config)
 
     first, _ = control.try_acquire_key("mock")

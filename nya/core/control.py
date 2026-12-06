@@ -7,7 +7,7 @@ import time
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from ..services.lb import LoadBalancer
-from ..services.limit import DEFAULT_LOCK_TTL_SECONDS, RateLimiter
+from ..services.limit import RateLimiter
 from ..services.state import state_key
 
 if TYPE_CHECKING:
@@ -60,15 +60,10 @@ class TrafficManager:
         """
         lb = self.load_balancers.get(api_name)
         if not lb:
-            strategy = self.config.get_api_load_balancing_strategy(api_name)
-            key_variable = self.config.get_api_key_variable(api_name)
-
-            keys = self.config.get_api_variable_values(api_name, key_variable)
-            lb = LoadBalancer(keys, strategy)
-
-            weights = self.config.get_api_key_weights(api_name)
-            if weights:
-                lb.set_weights([int(w) for w in weights])
+            api = self.config.api(api_name)
+            lb = LoadBalancer(api.keys, api.load_balancing_strategy)
+            if api.key_weights:
+                lb.set_weights(list(api.key_weights))
 
             self.load_balancers[api_name] = lb
         return lb
@@ -155,42 +150,28 @@ class TrafficManager:
         """
         Get or create a rate limiter for a specific IP address.
         """
-        rate_limit = self.config.get_api_ip_rate_limit(api_name)
+        rate_limit = self.config.api(api_name).rate_limit.ip_rate_limit
         return self.get_or_create_limiter((api_name, "ip", ip), rate_limit)
 
     def get_key_limiter(self, api_name: str, key: str) -> RateLimiter:
         """
         Get or create a rate limiter for a specific API key.
         """
-        return self.get_or_create_limiter(
-            (api_name, "key", key), self._key_rate_limits(api_name)
-        )
-
-    def _key_rate_limits(self, api_name: str) -> Any:
-        """
-        Every quota configured for an API key.
-
-        Configs and test doubles written before multi-window support only
-        expose the single-limit getter, so fall back to it when the list
-        getter is absent.
-        """
-        getter = getattr(self.config, "get_api_key_rate_limits", None)
-        if callable(getter):
-            return getter(api_name)
-        return self.config.get_api_key_rate_limit(api_name)
+        rate_limit = self.config.api(api_name).rate_limit.key_limits
+        return self.get_or_create_limiter((api_name, "key", key), rate_limit)
 
     def get_user_limiter(self, api_name: str, user: str) -> RateLimiter:
         """
         Get or create a rate limiter for a specific User.
         """
-        rate_limit = self.config.get_api_user_rate_limit(api_name)
+        rate_limit = self.config.api(api_name).rate_limit.user_rate_limit
         return self.get_or_create_limiter((api_name, "user", user), rate_limit)
 
     def get_endpoint_limiter(self, api_name: str) -> RateLimiter:
         """
         Get or create a rate limiter for the API endpoint.
         """
-        rate_limit = self.config.get_api_endpoint_rate_limit(api_name)
+        rate_limit = self.config.api(api_name).rate_limit.endpoint_rate_limit
         return self.get_or_create_limiter((api_name, "endpoint", ""), rate_limit)
 
     def time_to_ip_ready(self, api_name: str, ip: str) -> float:
@@ -210,9 +191,7 @@ class TrafficManager:
         if enforce_rate_limit:
             key_limiter.record()
 
-        key_concurrency = self.config.get_api_key_concurrency(api_name)
-        # Lock key if per-key concurrency is not allowed
-        if not key_concurrency:
+        if not self.config.api(api_name).key_concurrency:
             key_limiter.lock(self._lock_ttl(api_name))
 
         # additional metrics update to support the key selection (least_requests)
@@ -229,12 +208,7 @@ class TrafficManager:
         outlive the request timeout, since that bounds only the upstream call.
         This is a safety net for a missed release, not a scheduling knob.
         """
-        try:
-            timeout = float(self.config.get_api_default_timeout(api_name))
-        except Exception:
-            return DEFAULT_LOCK_TTL_SECONDS
-        if timeout <= 0:
-            return DEFAULT_LOCK_TTL_SECONDS
+        timeout = self.config.api(api_name).timeouts.request_timeout_seconds
         return max(timeout * 2, 60.0)
 
     def record_ip_request(self, api_name: str, ip: str) -> None:

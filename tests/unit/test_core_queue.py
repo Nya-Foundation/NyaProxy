@@ -13,16 +13,16 @@ from nya.common.exceptions import (
 )
 from nya.core.control import TrafficManager
 from nya.core.queue import RequestQueue
-from tests.unit.core_helpers import CoreConfig, make_request
+from tests.unit.core_helpers import CoreConfig, bind, make_request
 
 
 @pytest.mark.asyncio
 async def test_queue_rejects_full_or_over_quota_requests():
     config = CoreConfig()
     config.queue_size = 0
-    queue = RequestQueue(config, TrafficManager(config))
+    queue = RequestQueue(TrafficManager(config))
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
 
     with pytest.raises(QueueFullError):
         await queue.enqueue_request(request)
@@ -33,10 +33,10 @@ async def test_queue_rejects_full_or_over_quota_requests():
 
     config.queue_size = 10
     config.queue_expiry = 0.01
-    queue = RequestQueue(config, TrafficManager(config))
+    queue = RequestQueue(TrafficManager(config))
     queue._check_for_proxy_limit = lambda api_name, request: asyncio.sleep(0, result=1)
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request._rate_limited = True
     request.future = asyncio.Future()
 
@@ -57,9 +57,9 @@ async def test_queue_enqueue_success_waits_records_metrics_and_reuses_workers(
         record_rate_limit_hit=lambda api: metrics.hits.append(api),
         record_queue_hit=lambda api: metrics.queues.append(api),
     )
-    queue = RequestQueue(config, control, metrics)
+    queue = RequestQueue(control, metrics)
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     sleeps = []
 
     async def fake_sleep(delay):
@@ -72,7 +72,7 @@ async def test_queue_enqueue_success_waits_records_metrics_and_reuses_workers(
     queue._check_for_proxy_limit = fake_proxy_limit
 
     future = await queue.enqueue_request(request, priority=1)
-    await queue._setup_endpoint_processor("mock")
+    queue._setup_endpoint_processor("mock", 1)
 
     assert future is request.future
     assert request.priority == 1
@@ -92,14 +92,14 @@ async def test_queue_processor_loop_handles_no_processor_expiry_success_and_erro
 ):
     config = CoreConfig()
     control = TrafficManager(config)
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
 
     await queue._process_api_queue("mock")
 
     queue._queues["mock"] = asyncio.PriorityQueue()
 
     expired = make_request()
-    expired.api_name = "mock"
+    bind(expired, config)
     expired.future = asyncio.Future()
     expired.added_at = time.time() - 10
     await queue._queues["mock"].put(expired)
@@ -113,7 +113,7 @@ async def test_queue_processor_loop_handles_no_processor_expiry_success_and_erro
     await asyncio.gather(task, return_exceptions=True)
 
     successful = make_request()
-    successful.api_name = "mock"
+    bind(successful, config)
     successful.future = asyncio.Future()
     await queue._queues["mock"].put(successful)
     task = asyncio.create_task(queue._process_api_queue("mock"))
@@ -122,7 +122,7 @@ async def test_queue_processor_loop_handles_no_processor_expiry_success_and_erro
     await asyncio.gather(task, return_exceptions=True)
 
     errored = make_request()
-    errored.api_name = "mock"
+    bind(errored, config)
     errored.future = asyncio.Future()
 
     async def bad_worker(api_name, request):
@@ -144,11 +144,11 @@ async def test_queue_processes_success_failure_retry_and_expiry(monkeypatch):
     config.retry_enabled = True
     config.retry_after = 0
     control = TrafficManager(config)
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
     queue._queues["mock"] = asyncio.PriorityQueue()
 
     success = make_request()
-    success.api_name = "mock"
+    bind(success, config)
     success.api_key = "key-a"
     success.future = asyncio.Future()
     queue.register_processor(
@@ -158,7 +158,7 @@ async def test_queue_processes_success_failure_retry_and_expiry(monkeypatch):
     assert success.future.result().status_code == 200
 
     failing = make_request()
-    failing.api_name = "mock"
+    bind(failing, config)
     failing.api_key = "key-a"
     failing.future = asyncio.Future()
     queue.register_processor(
@@ -168,7 +168,7 @@ async def test_queue_processes_success_failure_retry_and_expiry(monkeypatch):
     assert failing.future.result().status_code == 500
 
     retrying = make_request()
-    retrying.api_name = "mock"
+    bind(retrying, config)
     retrying.api_key = "key-a"
     retrying.future = asyncio.Future()
     retrying.attempts = 1
@@ -178,7 +178,7 @@ async def test_queue_processes_success_failure_retry_and_expiry(monkeypatch):
     assert await queue._queues["mock"].get() is retrying
 
     exhausted = make_request()
-    exhausted.api_name = "mock"
+    bind(exhausted, config)
     exhausted.api_key = "key-a"
     exhausted.future = asyncio.Future()
     exhausted.attempts = 2
@@ -187,12 +187,12 @@ async def test_queue_processes_success_failure_retry_and_expiry(monkeypatch):
         exhausted.future.result()
 
     expired = make_request()
-    expired.api_name = "mock"
+    bind(expired, config)
     expired.added_at = time.time() - 10
     assert queue._is_request_expired(expired) is True
 
     done = make_request()
-    done.api_name = "mock"
+    bind(done, config)
     done.future = asyncio.Future()
     done.future.set_result(Response())
     await queue._handle_retry(done, 0)
@@ -214,10 +214,10 @@ async def test_configured_upstream_status_temporarily_blocks_selected_key(status
     config.key_blocking_status_codes = [401, 403]
     config.key_blocking_duration = 30
     control = TrafficManager(config)
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
 
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request.api_key = "key-a"
     request.future = asyncio.Future()
     queue.register_processor(
@@ -239,10 +239,10 @@ async def test_key_blocking_ignores_unconfigured_status_and_disabled_policy():
     config = CoreConfig()
     config.key_blocking_status_codes = [403]
     control = TrafficManager(config)
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
 
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request.api_key = "key-a"
     request.future = asyncio.Future()
     queue.register_processor(
@@ -253,7 +253,7 @@ async def test_key_blocking_ignores_unconfigured_status_and_disabled_policy():
 
     config.key_blocking_enabled = True
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request.api_key = "key-a"
     request.future = asyncio.Future()
     queue.register_processor(
@@ -267,10 +267,10 @@ async def test_key_blocking_ignores_unconfigured_status_and_disabled_policy():
 async def test_queue_wait_for_key_expires_and_basic_status_methods():
     config = CoreConfig()
     control = TrafficManager(config)
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
     queue._queues["mock"] = asyncio.PriorityQueue()
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request.future = asyncio.Future()
     request.added_at = time.time() - 10
     # Every key held: the request has nothing to acquire and is already past
@@ -302,9 +302,9 @@ async def test_queue_wait_parks_until_expiry_and_counts_one_hit():
         hits=[],
         record_rate_limit_hit=lambda api: metrics.hits.append(api),
     )
-    queue = RequestQueue(config, control, metrics)
+    queue = RequestQueue(control, metrics)
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request.future = asyncio.Future()
     for held in config.keys:
         control.get_key_limiter("mock", held).lock(ttl=30)
@@ -338,11 +338,11 @@ async def test_waiting_requests_are_counted_after_a_worker_claims_them():
     for key in config.keys:
         control.get_key_limiter("mock", key).lock(ttl=30)
 
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
     queue.register_processor(lambda request: asyncio.sleep(0, result=Response()))
 
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request._rate_limited = False
     await queue.enqueue_request(request)
 
@@ -381,10 +381,10 @@ async def test_release_wakes_a_waiter_long_before_its_timed_deadline():
     for held in config.keys:
         control.get_key_limiter("mock", held).lock(ttl=30)
 
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
     queue.register_processor(lambda request: asyncio.sleep(0, result=Response()))
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request._rate_limited = False
     await queue.enqueue_request(request)
 
@@ -421,13 +421,13 @@ async def test_waiters_are_granted_in_claim_order():
         completed.append(request.label)
         return Response()
 
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
     queue.register_processor(processor)
 
     requests = []
     for label in ["first", "second", "third", "fourth"]:
         request = make_request()
-        request.api_name = "mock"
+        bind(request, config)
         request._rate_limited = False
         request.label = label
         requests.append(request)
@@ -454,10 +454,10 @@ async def test_cancelled_client_frees_its_worker_immediately():
     for held in config.keys:
         control.get_key_limiter("mock", held).lock(ttl=60)
 
-    queue = RequestQueue(config, control)
+    queue = RequestQueue(control)
     queue.register_processor(lambda request: asyncio.sleep(0, result=Response()))
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request._rate_limited = False
     await queue.enqueue_request(request)
 

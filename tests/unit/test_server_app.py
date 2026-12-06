@@ -10,51 +10,29 @@ from fastapi import FastAPI, Request
 from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
+from nya.config.settings import DashboardSettings, LoggingSettings
 from nya.server import app as server_app
 from nya.server.app import NyaProxyApp
+from tests.unit.core_helpers import CoreConfig
 
 
-class AppConfig:
+class AppConfig(CoreConfig):
     def __init__(self):
-        self.server = SimpleNamespace(app=FastAPI())
+        super().__init__()
+        self.orchestrator = SimpleNamespace(app=FastAPI())
+        self.api_keys = None
         self.dashboard_enabled = True
-        self.apis = {
-            "mock": {
-                "name": "Mock API",
-                "endpoint": "https://upstream.test",
-                "aliases": ["alias"],
+
+    @property
+    def settings(self):
+        settings = super().settings
+        server = settings.server.model_copy(
+            update={
+                "dashboard": DashboardSettings(enabled=self.dashboard_enabled),
+                "logging": LoggingSettings(log_file=os.devnull),
             }
-        }
-
-    def get_cors_allow_origins(self):
-        return ["*"]
-
-    def get_cors_allow_methods(self):
-        return ["GET", "POST"]
-
-    def get_cors_allow_headers(self):
-        return ["authorization"]
-
-    def get_cors_allow_credentials(self):
-        return False
-
-    def get_api_key(self):
-        return None
-
-    def get_apis(self):
-        return self.apis
-
-    def get_logging_config(self):
-        return {"level": "INFO", "log_file": os.devnull}
-
-    def get_host(self):
-        return "127.0.0.1"
-
-    def get_port(self):
-        return 9876
-
-    def get_dashboard_enabled(self):
-        return self.dashboard_enabled
+        )
+        return settings.model_copy(update={"server": server})
 
 
 class FakeCore:
@@ -135,7 +113,7 @@ def test_constructor_and_auth_logging_metric_initializers(monkeypatch):
             super().__init__()
 
     monkeypatch.setattr(server_app, "ConfigManager", FakeConfigManager)
-    created = NyaProxyApp(config_path="config.yaml", schema_path="schema.json")
+    created = NyaProxyApp(config_path="config.yaml")
 
     assert isinstance(created.config, FakeConfigManager)
     assert created.core is None
@@ -212,13 +190,9 @@ def test_service_initializers_mount_config_ui_dashboard_and_proxy_routes(monkeyp
     assert client.head("/api/mock").status_code == 200
 
 
-def test_config_ui_and_dashboard_skip_when_dependencies_are_missing(monkeypatch):
-    instance = make_app_instance(None)
-    assert instance.init_config_ui() is False
-    assert instance.init_dashboard() is False
-
+def test_config_ui_and_dashboard_skip_when_disabled():
     config = AppConfig()
-    config.server = object()
+    config.orchestrator = None
     instance = make_app_instance(config)
     instance.app = FastAPI()
     assert instance.init_config_ui() is False
@@ -227,11 +201,6 @@ def test_config_ui_and_dashboard_skip_when_dependencies_are_missing(monkeypatch)
     config.dashboard_enabled = False
     instance = make_app_instance(config)
     assert instance.init_dashboard() is False
-
-    monkeypatch.setenv("REMOTE_CONFIG_URL", "https://remote.test")
-    instance = make_app_instance(AppConfig())
-    instance.app = FastAPI()
-    assert instance.init_config_ui() is False
 
 
 def test_dashboard_initialization_wraps_failures(monkeypatch):
@@ -344,7 +313,6 @@ def test_init_config_reads_environment_and_auth_guard(monkeypatch):
             captured.update(kwargs)
 
     monkeypatch.setenv("CONFIG_PATH", "config.yaml")
-    monkeypatch.setenv("SCHEMA_PATH", "schema.json")
     monkeypatch.setenv("REMOTE_CONFIG_URL", "https://remote.test")
     monkeypatch.setenv("REMOTE_CONFIG_API_KEY", "secret")
     monkeypatch.setenv("REMOTE_CONFIG_APP_NAME", "nya")
@@ -354,7 +322,6 @@ def test_init_config_reads_environment_and_auth_guard(monkeypatch):
     instance._init_config()
 
     assert captured["config_path"] == "config.yaml"
-    assert captured["schema_path"] == "schema.json"
     assert captured["remote_url"] == "https://remote.test"
     assert instance.config is not None
 
@@ -371,11 +338,7 @@ def test_init_config_wraps_config_manager_failures(monkeypatch):
         instance._init_config(config_path="bad.yaml")
 
 
-def test_init_core_requires_config_and_wires_core(monkeypatch):
-    instance = make_app_instance(None)
-    with pytest.raises(RuntimeError):
-        instance.init_core()
-
+def test_init_core_wires_core(monkeypatch):
     instance = make_app_instance(AppConfig())
     instance.metrics_collector = FakeMetricsCollector()
     monkeypatch.setattr(server_app, "NyaProxyCore", FakeCore)
@@ -485,7 +448,6 @@ def test_main_sets_environment_and_runs_uvicorn(monkeypatch, tmp_path):
     server_app.main()
 
     assert os.environ["CONFIG_PATH"] == "config.yaml"
-    assert os.environ["SCHEMA_PATH"] == str(schema)
     assert os.environ["SERVER_HOST"] == "127.0.0.2"
     assert os.environ["SERVER_PORT"] == "9911"
     assert os.environ["REMOTE_CONFIG_URL"] == "https://remote.test"
@@ -505,7 +467,7 @@ def test_main_copies_default_config_when_no_config_is_available(monkeypatch, tmp
 
     @contextlib.contextmanager
     def fake_resource_path(package, name):
-        yield schema if name == server_app.DEFAULT_SCHEMA_NAME else default_config
+        yield default_config
 
     monkeypatch.chdir(workdir)
     monkeypatch.delenv("CONFIG_PATH", raising=False)

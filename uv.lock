@@ -1,5 +1,5 @@
 version = 1
-revision = 2
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -573,7 +573,7 @@ server = [
 
 [[package]]
 name = "nya-proxy"
-version = "0.6.0"
+version = "0.8.2"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
@@ -582,6 +582,7 @@ dependencies = [
     { name = "nacho-python", extra = ["remote", "schema", "server"] },
     { name = "orjson" },
     { name = "prometheus-client" },
+    { name = "pydantic" },
     { name = "uvicorn" },
     { name = "watchfiles" },
 ]
@@ -608,6 +609,7 @@ requires-dist = [
     { name = "nacho-python", extras = ["remote", "schema", "server"], specifier = ">=1.0.0" },
     { name = "orjson", specifier = ">=3.11,<4" },
     { name = "prometheus-client", specifier = ">=0.25.0" },
+    { name = "pydantic", specifier = ">=2.7" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3.0" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6.0.0" },

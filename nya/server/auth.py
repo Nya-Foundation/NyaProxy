@@ -35,7 +35,7 @@ class AuthManager:
         """
         Get the configured API key
         """
-        return self.config.get_api_key()
+        return self.config.settings.server.api_key
 
     def usable_keys(self) -> List[str]:
         """

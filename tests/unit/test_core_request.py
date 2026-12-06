@@ -7,6 +7,7 @@ from tests.unit.core_helpers import (
     CoreConfig,
     FakeHttpxResponse,
     FakeStreamContext,
+    bind,
     make_request,
 )
 
@@ -26,7 +27,7 @@ async def test_request_executor_normal_streaming_proxy_and_metrics_paths(monkeyp
     )
     executor = RequestExecutor(config, metrics)
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request.api_key = "key-a"
     request.url = "https://upstream.test/v1"
     request._rate_limited = False
@@ -83,7 +84,7 @@ async def test_request_executor_execute_request_and_cleanup_on_processing_error(
             return FakeStreamContext(response)
 
     executor.client = Client()
-    response = await executor.execute_request(request, executor._get_timeout("mock"))
+    response = await executor.execute_request(request, executor._get_timeout(5))
     stream_ctx = response._stream_ctx
 
     with pytest.raises(RuntimeError):
@@ -145,4 +146,4 @@ def test_request_executor_timeout_and_proxy_client_options(monkeypatch):
     executor = RequestExecutor(config)
 
     assert captured["proxy"] == "http://proxy.test"
-    assert executor._get_timeout("mock").read == pytest.approx(4.75)
+    assert executor._get_timeout(5).read == pytest.approx(4.75)

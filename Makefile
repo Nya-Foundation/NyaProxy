@@ -2,7 +2,7 @@
 # Run `make` or `make help` to see available targets.
 
 .DEFAULT_GOAL := help
-.PHONY: help install check test test-unit test-e2e coverage lint typecheck format clean build
+.PHONY: help install check test test-unit test-e2e coverage lint typecheck format schema clean build
 
 PYTHON ?= python
 
@@ -38,6 +38,9 @@ typecheck:  ## Run mypy on the type-clean module set (see pyproject [tool.mypy])
 format:  ## Auto-fix and format Python code with Ruff
 	$(PYTHON) -m ruff check --fix .
 	$(PYTHON) -m ruff format .
+
+schema:  ## Regenerate nya/schema.json from the settings models
+	$(PYTHON) -c "import json; from nya.config.settings import json_schema; print(json.dumps(json_schema(), indent=2))" > nya/schema.json
 
 clean:  ## Remove build artifacts, caches, and generated reports
 	$(PYTHON) .clean.py

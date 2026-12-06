@@ -62,7 +62,6 @@ class NyaProxyCore:
             metrics_collector=self.metrics_collector,
         )
         self.request_queue = RequestQueue(
-            config=self.config,
             traffic_manager=self.control,
             metrics_collector=self.metrics_collector,
         )
@@ -97,7 +96,7 @@ class NyaProxyCore:
             # quota windows for exempt paths, while preserving configured load
             # balancing, retries, key concurrency, and observability.
             future = await self.request_queue.enqueue_request(request)
-            timeout = self.config.get_api_default_timeout(request.api_name)
+            timeout = request.settings.timeouts.request_timeout_seconds
             return await asyncio.wait_for(future, timeout=timeout)
 
         except ReachedMaxQuotaError as e:
@@ -136,9 +135,7 @@ class NyaProxyCore:
         # Process request body if needed based on API configuration
         self.handler.process_request_body(request)
 
-        # introduce a random delay before executing the request
-        random_delay = self.config.get_api_random_delay(request.api_name)
-
+        random_delay = request.settings.randomness
         if random_delay > 0:
             await asyncio.sleep(random.uniform(0, random_delay))
 

@@ -6,7 +6,7 @@ from nya.common.exceptions import (
 )
 from nya.core.handler import RequestHandler
 from nya.utils.header import HeaderUtils
-from tests.unit.core_helpers import CoreConfig, make_request
+from tests.unit.core_helpers import CoreConfig, bind, make_request
 
 
 def test_handler_prepares_requests_aliases_priority_and_rate_limit_paths():
@@ -33,8 +33,7 @@ def test_handler_prepares_requests_aliases_priority_and_rate_limit_paths():
 
 def test_handler_preserves_query_normalizes_alias_and_trusts_configured_proxy():
     config = CoreConfig()
-    config.apis["mock"]["aliases"] = ["/alias/"]
-    config.get_trusted_proxies = lambda: ["198.51.100.0/24"]
+    config.trusted_proxies = ["198.51.100.0/24"]
     handler = RequestHandler(config)
     request = make_request(
         "/api/alias/v1/search?q=one&q=two&encoded=a%2Fb",
@@ -87,12 +86,12 @@ def test_handler_blacklist_mode_and_rate_limit_path_matching():
 
     assert _policy_denial(handler, "/api/mock/v1/public") is None
     assert _policy_denial(handler, "/api/mock/v1/private")[0] == 403
-    assert handler.should_enforce_rate_limit("mock", "/v1/limited/chat") is True
-    assert handler.should_enforce_rate_limit("mock", "/v1/free") is False
+    assert handler.should_enforce_rate_limit(config.api("mock"), "/v1/limited/chat")
+    assert not handler.should_enforce_rate_limit(config.api("mock"), "/v1/free")
     assert handler._matches_path("/administrator", ["/admin"]) is False
     assert handler._matches_path("/administrator", ["/admin*"]) is True
     config.rate_limit_enabled = False
-    assert handler.should_enforce_rate_limit("mock", "/v1/limited/chat") is False
+    assert not handler.should_enforce_rate_limit(config.api("mock"), "/v1/limited/chat")
 
 
 @pytest.mark.asyncio
@@ -112,7 +111,7 @@ async def test_handler_process_headers_and_json_body_substitution():
         headers={"content-type": "application/json"},
         content=b'{"ok": true}',
     )
-    request.api_name = "mock"
+    bind(request, config)
     request.url = "https://upstream.test/v1/chat"
     request.api_key = "key-a"
 
@@ -136,7 +135,7 @@ async def test_custom_upstream_header_does_not_forward_gateway_authorization():
             "x-client-header": "preserved",
         }
     )
-    request.api_name = "mock"
+    bind(request, config)
     request.url = "https://upstream.test/v1/chat"
     request.api_key = "upstream-key"
 
@@ -152,7 +151,7 @@ async def test_handler_process_headers_reports_missing_and_bad_variable_config()
     config = CoreConfig()
     handler = RequestHandler(config)
     request = make_request()
-    request.api_name = "mock"
+    bind(request, config)
     request.url = "https://upstream.test/v1/chat"
 
     with pytest.raises(MissingAPIKeyError):
@@ -160,7 +159,7 @@ async def test_handler_process_headers_reports_missing_and_bad_variable_config()
 
     request.api_key = "key-a"
     config.headers = {"X-Missing": "${{missing}}"}
-    with pytest.raises(VariablesConfigurationError, match="has no configured values"):
+    with pytest.raises(VariablesConfigurationError, match="Header processing failed"):
         await handler.process_request_headers(request)
 
     config.headers = {"Authorization": "Bearer ${{api_key}}"}

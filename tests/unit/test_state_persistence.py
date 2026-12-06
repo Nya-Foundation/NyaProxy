@@ -22,27 +22,17 @@ from nya.services.state import (
     save_state,
     state_key,
 )
+from tests.unit.core_helpers import CoreConfig
 
 
-class StubConfig:
-    """Minimal ConfigManager stand-in whose limits can change between runs."""
+class StubConfig(CoreConfig):
+    """ConfigManager stand-in whose limits can change between runs."""
 
     def __init__(self, key_rate="2/m", endpoint_rate="0", config_path=None):
-        self.key_rate = key_rate
-        self.endpoint_rate = endpoint_rate
+        super().__init__()
+        self.key_rate_limits = [key_rate]
+        self.endpoint_rate_limit = endpoint_rate
         self.config_path = config_path
-
-    def get_api_key_rate_limit(self, api_name):
-        return self.key_rate
-
-    def get_api_endpoint_rate_limit(self, api_name):
-        return self.endpoint_rate
-
-    def get_api_ip_rate_limit(self, api_name):
-        return "0"
-
-    def get_api_user_rate_limit(self, api_name):
-        return "0"
 
 
 # --- RateLimiter snapshots ---------------------------------------------------

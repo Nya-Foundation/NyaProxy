@@ -48,7 +48,7 @@ async def test_proxy_core_handles_direct_queue_and_error_paths(monkeypatch):
         return future
 
     core.request_queue.enqueue_request = raise_timeout
-    monkeypatch.setattr(config, "get_api_default_timeout", lambda api_name=None: 0.001)
+    config.timeout = 0.001
     assert (await core.handle_request(make_request())).status_code == 504
 
 

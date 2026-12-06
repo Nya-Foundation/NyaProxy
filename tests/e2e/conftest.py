@@ -8,7 +8,6 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +16,6 @@ import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-
-import nya
 
 PROXY_KEY = "test-proxy-key"
 UPSTREAM_KEYS = ("key-a", "key-b", "key-c")
@@ -304,17 +301,16 @@ apis:
             encoding="utf-8",
         )
 
-        schema_path = resources.files(nya) / "schema.json"
         code = """
 import sys
 import uvicorn
 from nya.server.app import NyaProxyApp
 
-app = NyaProxyApp(config_path=sys.argv[1], schema_path=sys.argv[2]).app
+app = NyaProxyApp(config_path=sys.argv[1]).app
 uvicorn.run(
     app,
     host="127.0.0.1",
-    port=int(sys.argv[3]),
+    port=int(sys.argv[2]),
     log_level="warning",
     server_header=False,
     proxy_headers=False,
@@ -323,7 +319,7 @@ uvicorn.run(
         env = os.environ.copy()
         env["PYTHONPATH"] = os.getcwd()
         process = subprocess.Popen(
-            [sys.executable, "-c", code, str(config_path), str(schema_path), str(port)],
+            [sys.executable, "-c", code, str(config_path), str(port)],
             cwd=os.getcwd(),
             env=env,
             stdout=subprocess.PIPE,
@@ -331,7 +327,7 @@ uvicorn.run(
             text=True,
         )
         processes.append(process)
-        wait_for_http(f"http://127.0.0.1:{port}/info")
+        wait_for_http(f"http://127.0.0.1:{port}/health")
         return f"http://127.0.0.1:{port}"
 
     yield start_proxy
