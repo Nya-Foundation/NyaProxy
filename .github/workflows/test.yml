@@ -136,10 +136,14 @@ jobs:
 
       - name: Refuse to start without a key
         run: |
-          if docker run --rm nyaproxy:ci; then
+          mkdir keyless
+          cp nya/config.yaml keyless/config.yaml
+          if output=$(docker run --rm -v "$PWD/keyless:/app" --user "$(id -u):$(id -g)" nyaproxy:ci 2>&1); then
             echo "the image started on 0.0.0.0 with no server.api_key" >&2
             exit 1
           fi
+          echo "$output"
+          grep -q "Refusing to start" <<<"$output"
 
       - name: Container logs
         if: always()

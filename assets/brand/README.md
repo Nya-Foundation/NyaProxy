@@ -29,6 +29,5 @@ The dashboard serves an indigo variant of the mark (`nya/html/static/logo.svg`)
 that keeps contrast on both dashboard themes; `nya/html/favicon.ico` carries
 16/32/48 px renders of the icon.
 
-All geometry is generated: see the mark construction in the repo history
-(`scratchpad` scripts) or regenerate from `icon.svg`, which contains the
-canonical path.
+`icon.svg` contains the canonical path of the mark; the other files are
+derived from it.

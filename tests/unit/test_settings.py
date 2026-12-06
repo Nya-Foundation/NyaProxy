@@ -180,7 +180,7 @@ def test_invalid_configuration_is_rejected_with_its_location(kwargs, expected):
 
 
 def test_shipped_schema_matches_the_models():
-    """Regenerate with ``make schema`` after changing the settings models."""
+    """After changing the settings models, regenerate it as CONTRIBUTING.md says."""
     shipped = json.loads(resources.files("nya").joinpath("schema.json").read_text())
 
     assert shipped == json_schema()
