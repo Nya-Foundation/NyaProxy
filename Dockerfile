@@ -1,5 +1,5 @@
 # Build stage: install the locked dependencies and the project into /opt/venv.
-FROM python:3.14-alpine AS builder
+FROM python:3.15-alpine AS builder
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
 
@@ -18,7 +18,7 @@ COPY nya ./nya
 RUN uv sync --frozen --no-dev --no-editable
 
 # Runtime stage: Python, the venv, and a non-root user.
-FROM python:3.14-alpine AS runtime
+FROM python:3.15-alpine AS runtime
 
 LABEL org.opencontainers.image.title="NyaProxy" \
       org.opencontainers.image.description="A lightweight API proxy that rotates a pool of upstream keys" \
