@@ -828,7 +828,7 @@ dev = [
 requires-dist = [
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2.2" },
     { name = "fastapi", specifier = ">=0.139.0" },
-    { name = "httpx", extras = ["socks"], specifier = ">=0.28.0" },
+    { name = "httpx", extras = ["socks"], specifier = ">=0.29.0" },
     { name = "httpx2", marker = "extra == 'dev'", specifier = ">=2.0.0" },
     { name = "jmespath", specifier = ">=1.1.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.14.0" },
