@@ -150,8 +150,8 @@ def test_openai_stream_arrives_event_by_event(openai):
                 arrivals.append(time.monotonic())
                 events.append(line.removeprefix("data: "))
 
-    assert events.pop() == "[DONE]"
-    deltas = [json.loads(event)["choices"][0]["delta"] for event in events]
+    assert events[-1] == "[DONE]"
+    deltas = [json.loads(event)["choices"][0]["delta"] for event in events[:-1]]
     assert (
         "".join(delta.get("content", "") for delta in deltas) == "Hello from the mock."
     )
