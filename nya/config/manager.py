@@ -20,6 +20,13 @@ from .settings import ApiSettings, Settings, format_validation_error, json_schem
 logger = logging.getLogger(__name__)
 
 
+def _check_settings(data: dict) -> None:
+    try:
+        Settings.model_validate(data)
+    except ValidationError as e:
+        raise SchemaValidationError(format_validation_error(e)) from e
+
+
 class ConfigManager:
     def __init__(
         self,
@@ -57,17 +64,21 @@ class ConfigManager:
             logger.info(f"Using local configuration file: {config_path}")
             storage = FileStorageBackend(config_path)
 
+        # The validator makes Nacho refuse anything the settings models would,
+        # so a save from the config UI fails there instead of being written
+        # to disk and rejected here afterwards.
         try:
             self.client = Nacho(
-                storage=storage, schema=json_schema(), env_prefix="NYA", events=True
+                storage=storage,
+                schema=json_schema(),
+                validator=_check_settings,
+                env_prefix="NYA",
+                events=True,
             )
         except SchemaValidationError as e:
             raise ConfigurationError(e.errors) from e
 
-        try:
-            self.settings = Settings.model_validate(self.client.get_all())
-        except ValidationError as e:
-            raise ConfigurationError(format_validation_error(e)) from e
+        self.settings = Settings.model_validate(self.client.get_all())
 
         self._listeners: List[Callable[[Settings, Settings], None]] = []
         self.client.on_change("@global", priority=10)(self._on_change)
@@ -95,16 +106,11 @@ class ConfigManager:
 
     def _on_change(self, **_) -> None:
         """Swap in settings built from the changed configuration."""
-        try:
-            new = Settings.model_validate(self.client.get_all())
-        except ValidationError as e:
-            logger.error(
-                "Configuration change rejected; keeping current settings: "
-                + "; ".join(format_validation_error(e))
-            )
-            return
-
-        old, self.settings = self.settings, new
+        old, self.settings = (
+            self.settings,
+            Settings.model_validate(self.client.get_all()),
+        )
+        new = self.settings
         guard = getattr(self.orchestrator, "auth", None)
         if guard is not None:
             guard.api_key = new.server.master_key

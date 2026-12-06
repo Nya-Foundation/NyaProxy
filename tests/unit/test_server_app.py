@@ -120,13 +120,21 @@ def test_removed_api_stops_routing_and_its_state_is_dropped(running):
     assert client.get("/api/other/v1", headers=AUTH).status_code == 200
 
 
-def test_invalid_change_is_rejected_and_the_old_settings_stay(running, caplog):
+def test_config_editor_refuses_a_save_the_settings_models_reject(running):
+    """A cross-field rule the JSON Schema cannot express: the save must fail
+    in the editor, not be written to disk and rejected afterwards."""
     nya_app, client, _ = running
+    on_disk = open(nya_app.config.config_path).read()
 
-    with caplog.at_level(logging.ERROR):
-        nya_app.config.client.set("default_settings.key_variable", "tokens")
+    response = client.put(
+        "/config/api/apps/NyaProxy/config/default_settings.key_variable",
+        headers=AUTH,
+        json={"value": "tokens"},
+    )
 
-    assert "missing key variable 'tokens'" in caplog.text
+    assert response.status_code == 400
+    assert "missing key variable 'tokens'" in response.json()["detail"]
+    assert open(nya_app.config.config_path).read() == on_disk
     assert nya_app.config.api("mock").key_variable == "keys"
     assert client.get("/api/mock/v1", headers=AUTH).status_code == 200
 

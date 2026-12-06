@@ -30,7 +30,7 @@ dependencies = [
     "pydantic>=2.7",
     "orjson>=3.11,<4",
     "prometheus-client>=0.25.0",
-    "nacho-python[remote,schema,server]>=1.0.0",
+    "nacho-python[remote,schema,server]>=1.1.1,<2",
 ]
 
 [project.optional-dependencies]
