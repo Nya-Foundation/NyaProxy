@@ -337,8 +337,8 @@ See [Request Body Substitution](docs/request_body_substitution.md) for the full 
 | `/config` | master key | Edit and validate configuration in the browser |
 | `/dashboard` | master key | Metrics, request history, key usage, and queue state; queues can be cleared and metrics reset |
 | `/health` | none | Liveness check for load balancers and orchestrators |
-| `/info` | none | Configured API list and service status |
-| `/metrics` | none | Prometheus exposition endpoint |
+| `/info` | proxy key | Configured API list and service status |
+| `/metrics` | proxy key | Prometheus exposition endpoint; give the scraper a key via `authorization.credentials` |
 
 ## Operations
 

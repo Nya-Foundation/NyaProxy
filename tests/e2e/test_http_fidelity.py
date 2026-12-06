@@ -47,7 +47,7 @@ def test_disabled_rate_limits_keep_retry_load_balancing_and_metrics(
 
     assert response.status_code == 200
     assert [record["key"] for record in upstream.records] == ["key-a", "key-b"]
-    metrics = httpx.get(f"{proxy_url}/metrics", timeout=5)
+    metrics = httpx.get(f"{proxy_url}/metrics", headers=proxy_headers(), timeout=5)
     assert metrics.status_code == 200
     assert 'nyaproxy_requests_total{api="mock"} 2.0' in metrics.text
 

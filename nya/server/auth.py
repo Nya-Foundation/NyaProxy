@@ -198,16 +198,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if is_cors_preflight:
             return await call_next(request)
 
-        # Skip auth for specific paths if needed
-        excluded_paths = [
-            "/",
-            "/health",
-            "/info",
-            "/metrics",
-            "/docs",
-            "/redoc",
-            "/openapi.json",
-        ]
+        # Liveness only. /info and /metrics name the upstreams and carry
+        # masked key ids, and the OpenAPI pages describe the surface, so they
+        # need a key like any other route.
+        excluded_paths = ["/", "/health"]
         # Public assets the pre-auth login page needs; suffix match so they
         # stay reachable behind any reverse-proxy path prefix.
         excluded_asset_suffixes = (

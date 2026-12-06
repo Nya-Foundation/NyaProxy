@@ -169,6 +169,12 @@ def test_middleware_allows_excluded_paths_without_auth():
     assert client.get("/").status_code == 200
 
 
+@pytest.mark.parametrize("path", ["/info", "/metrics", "/docs", "/openapi.json"])
+def test_middleware_requires_a_key_for_informational_paths(path):
+    client = build_client("secret")
+    assert client.get(path).status_code == 403
+
+
 def test_middleware_open_when_no_key_configured():
     client = build_client(None)
     assert client.get("/api/v1/thing").text == "ok"
