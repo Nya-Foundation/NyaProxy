@@ -10,7 +10,10 @@ WORKDIR /src
 
 COPY pyproject.toml README.md LICENSE ./
 COPY nya ./nya
-RUN python -m pip install .
+# pip is removed once it has done its job: the image never installs anything
+# at runtime, and the libraries pip vendors are reported by image scanners.
+RUN python -m pip install . && \
+    python -m pip uninstall -y pip
 
 
 FROM python:3.13-alpine AS runtime
@@ -22,6 +25,10 @@ LABEL org.opencontainers.image.description="NyaProxy: a lightweight API gateway 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH"
+
+# Take OS security fixes released after the base image was built.
+RUN apk upgrade --no-cache && \
+    python -m pip uninstall -y pip
 
 RUN addgroup -S nya && \
     adduser -S -G nya -s /sbin/nologin -h /app nya && \
