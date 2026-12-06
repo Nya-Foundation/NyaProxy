@@ -233,22 +233,18 @@ def test_upstream_500_is_retried_on_other_keys(proxy_server, upstream_server):
     ]
 
 
-def test_exhausted_retries_return_429_to_client(proxy_server, upstream_server):
-    """When every attempt fails with a retryable status, the client gets 429."""
+def test_exhausted_retries_return_the_upstream_response(proxy_server, upstream_server):
+    """When every attempt fails, the client gets the upstream's last answer."""
     proxy_url = proxy_server(retry_after_seconds=0.05)
     _, upstream = upstream_server
-    upstream.statuses_by_key = {
-        "key-a": [429, 429],
-        "key-b": [429, 429],
-        "key-c": [429, 429],
-    }
+    upstream.default_status = 503
 
     response = httpx.get(
         f"{proxy_url}/api/mock/v1/exhausted", headers=proxy_headers(), timeout=15
     )
 
-    assert response.status_code == 429
-    assert "error" in response.json()
+    assert response.status_code == 503
+    assert "NyaProxy" not in response.text
 
 
 def test_retrying_request_does_not_stall_other_traffic(proxy_server, upstream_server):

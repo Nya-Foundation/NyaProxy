@@ -9,7 +9,6 @@ from starlette.responses import Response
 from nya.common.exceptions import (
     QueueFullError,
     ReachedMaxQuotaError,
-    ReachedMaxRetriesError,
     RequestExpiredError,
 )
 from nya.core.control import TrafficManager
@@ -168,16 +167,15 @@ async def test_retryable_status_rotates_to_the_next_key(config, make_queue):
     assert request.priority == 1
 
 
-async def test_retries_stop_at_the_configured_attempts(config, make_queue):
+async def test_exhausted_retries_return_the_last_upstream_response(config, make_queue):
     config.retry_enabled = True
     config.retry_attempts = 2
-    processor = Recorder(429, 429, 429)
+    processor = Recorder(429, 503, 200)
     queue = make_queue(processor)
 
     _, future = await submit(queue, config)
 
-    with pytest.raises(ReachedMaxRetriesError):
-        await asyncio.wait_for(future, 1)
+    assert (await asyncio.wait_for(future, 1)).status_code == 503
     assert len(processor.keys) == 2
 
 

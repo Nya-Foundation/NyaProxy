@@ -8,7 +8,6 @@ from nya.common.exceptions import (
     NyaProxyStatus,
     QueueFullError,
     ReachedMaxQuotaError,
-    ReachedMaxRetriesError,
     RequestExpiredError,
     VariablesConfigurationError,
 )
@@ -48,11 +47,6 @@ from nya.common.models import ProxyRequest
             lambda: MissingAPIKeyError("mock"),
             "Missing API key",
             {"api_name": "mock"},
-        ),
-        (
-            lambda: ReachedMaxRetriesError("mock", 3),
-            "maximum retries (3)",
-            {"api_name": "mock", "max_retries": 3},
         ),
         (
             lambda: ReachedMaxQuotaError("mock", 9),
