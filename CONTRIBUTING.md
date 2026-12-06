@@ -65,18 +65,14 @@ source venv/bin/activate  # On Windows: venv\Scripts\activate
 NyaProxy uses automated tools to maintain consistent code style and type safety:
 
 - **Ruff**: Python linting, import sorting, and code formatting
-- **mypy**: Static type checking (see the ratchet note below)
+- **mypy**: Static type checking of the whole `nya` package
 
-### Type-checking ratchet
+### Configuration settings
 
-`mypy` does not yet pass on the whole codebase. `pyproject.toml`
-(`[tool.mypy]`) lists the modules that are currently type-clean, and only
-those are checked in CI. When you clean up a legacy module, add it to that
-`files` list so it can never regress.
-
-Our CI pipeline also checks formatting on every PR, but it's best to format
-your code with `make format` before pushing. Run `make check` to reproduce
-the complete CI quality checks locally.
+Settings are defined once, as pydantic models in `nya/config/settings.py`.
+To add one, add the field (with its default and description) to the model,
+then run `make schema` to regenerate `nya/schema.json`. Read it in code as
+`request.settings.<field>`; there is nothing else to register.
 
 ## Pull Request Process
 

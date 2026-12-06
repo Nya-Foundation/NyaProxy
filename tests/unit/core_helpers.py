@@ -163,6 +163,7 @@ def bind(request, config):
     """Mark a request as routed, the way ``prepare_request`` would."""
     request.api_name = config.api_name
     request.settings = _LiveSettings(config)
+    request._rate_limited = config.rate_limit_enabled
     return request
 
 
@@ -181,28 +182,30 @@ def make_request(
     )
 
 
-class FakeStreamContext:
-    def __init__(self, response):
-        self.response = response
-        self.closed = False
+class FakeUpstream:
+    """Stand-in for an ``httpx.Response`` opened with ``stream=True``."""
 
-    async def __aenter__(self):
-        return self.response
-
-    async def __aexit__(self, exc_type, exc, tb):
-        self.closed = True
-
-
-class FakeHttpxResponse:
-    def __init__(self, chunks, status_code=200, headers=None, fail=False):
+    def __init__(self, chunks=(b"ok",), status_code=200, headers=None, fail=False):
         self.status_code = status_code
         self.headers = Headers(headers or {"content-type": "text/plain"})
         self._chunks = chunks
-        self._stream_ctx = FakeStreamContext(self)
         self.fail = fail
+        self.closed = False
 
     async def aiter_raw(self):
         if self.fail:
             raise RuntimeError("stream failed")
         for chunk in self._chunks:
             yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
+def acquire(control, config, **kwargs):
+    """``try_acquire`` for the fake config's one API."""
+    return control.try_acquire(config.api_name, config.api(""), **kwargs)
+
+
+def key_limiter(control, config, key):
+    return control.key_limiter(config.api_name, config.api(""), key)

@@ -35,6 +35,17 @@ class StubConfig(CoreConfig):
         self.config_path = config_path
 
 
+class Manager(TrafficManager):
+    """TrafficManager bound to one stub config, for terse limiter access."""
+
+    def __init__(self, config):
+        super().__init__()
+        self.api = config.api("")
+
+    def get_key_limiter(self, api_name, key):
+        return self.key_limiter(api_name, self.api, key)
+
+
 # --- RateLimiter snapshots ---------------------------------------------------
 
 
@@ -121,7 +132,7 @@ def test_concurrency_lock_is_not_restored():
 
 def test_persisted_state_contains_no_credentials():
     """Limiter names embed the upstream key, so the file must not hold them."""
-    control = TrafficManager(StubConfig())
+    control = Manager(StubConfig())
     control.get_key_limiter("openai", "sk-super-secret").record()
 
     exported = control.export_state()
@@ -132,12 +143,12 @@ def test_persisted_state_contains_no_credentials():
 
 
 def test_limiter_state_is_restored_on_next_use():
-    before = TrafficManager(StubConfig(key_rate="2/m"))
+    before = Manager(StubConfig(key_rate="2/m"))
     before.get_key_limiter("openai", "sk-a").record()
     before.get_key_limiter("openai", "sk-a").record()
     assert before.get_key_limiter("openai", "sk-a").is_limited()
 
-    after = TrafficManager(StubConfig(key_rate="2/m"))
+    after = Manager(StubConfig(key_rate="2/m"))
     after.import_state(before.export_state())
 
     assert after.get_key_limiter("openai", "sk-a").is_limited()
@@ -148,12 +159,12 @@ def test_restart_applies_an_edited_rate_limit_to_restored_state():
     The whole reason for restarting is to pick up config, so restored state
     must not drag the old limit along with it.
     """
-    before = TrafficManager(StubConfig(key_rate="2/m"))
+    before = Manager(StubConfig(key_rate="2/m"))
     before.get_key_limiter("openai", "sk-a").record()
     before.get_key_limiter("openai", "sk-a").record()
 
     # Operator raises the limit while the process is down.
-    after = TrafficManager(StubConfig(key_rate="10/m"))
+    after = Manager(StubConfig(key_rate="10/m"))
     after.import_state(before.export_state())
     limiter = after.get_key_limiter("openai", "sk-a")
 
@@ -163,17 +174,17 @@ def test_restart_applies_an_edited_rate_limit_to_restored_state():
 
 
 def test_quarantine_survives_through_the_traffic_manager():
-    before = TrafficManager(StubConfig())
-    before.block_key("openai", "sk-bad", 300)
+    before = Manager(StubConfig())
+    before.get_key_limiter("openai", "sk-bad").block_for(300)
 
-    after = TrafficManager(StubConfig())
+    after = Manager(StubConfig())
     after.import_state(before.export_state())
 
     assert after.get_key_limiter("openai", "sk-bad").blocked_until > time.time()
 
 
 def test_import_tolerates_junk():
-    control = TrafficManager(StubConfig())
+    control = Manager(StubConfig())
     assert control.import_state({}) == 0
     assert control.import_state({"rate_limiters": None}) == 0
     assert control.import_state({"rate_limiters": "nope"}) == 0
@@ -181,10 +192,10 @@ def test_import_tolerates_junk():
 
 
 def test_unused_restored_entries_do_not_leak_into_other_limiters():
-    before = TrafficManager(StubConfig())
+    before = Manager(StubConfig())
     before.get_key_limiter("openai", "sk-a").record()
 
-    after = TrafficManager(StubConfig())
+    after = Manager(StubConfig())
     after.import_state(before.export_state())
 
     # A different key must not inherit the first key's consumed window.
@@ -280,14 +291,14 @@ def test_app_persists_and_restores_limiter_state(tmp_path):
     config_path = tmp_path / "config.yaml"
     config_path.write_text("{}")
 
-    control = TrafficManager(StubConfig(key_rate="2/m"))
+    control = Manager(StubConfig(key_rate="2/m"))
     control.get_key_limiter("openai", "sk-a").record()
     control.get_key_limiter("openai", "sk-a").record()
 
     assert _app_with_control(config_path, control).persist_runtime_state() is True
     assert (tmp_path / ".nya_state.json").exists()
 
-    fresh = TrafficManager(StubConfig(key_rate="2/m"))
+    fresh = Manager(StubConfig(key_rate="2/m"))
     assert _app_with_control(config_path, fresh).restore_runtime_state() == 1
     assert fresh.get_key_limiter("openai", "sk-a").is_limited()
 
@@ -303,7 +314,7 @@ def test_app_state_path_prefers_the_configured_path_over_the_environment(
     config_path = tmp_path / "from-arg" / "config.yaml"
     config_path.parent.mkdir()
 
-    app = _app_with_control(config_path, TrafficManager(StubConfig()))
+    app = _app_with_control(config_path, Manager(StubConfig()))
 
     assert app._state_path() == config_path.parent / ".nya_state.json"
 
@@ -321,6 +332,6 @@ def test_unreadable_state_does_not_break_startup(tmp_path):
     config_path = tmp_path / "config.yaml"
     (tmp_path / ".nya_state.json").write_text("{corrupt")
 
-    app = _app_with_control(config_path, TrafficManager(StubConfig()))
+    app = _app_with_control(config_path, Manager(StubConfig()))
 
     assert app.restore_runtime_state() == 0

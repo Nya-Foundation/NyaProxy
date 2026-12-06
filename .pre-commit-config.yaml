@@ -19,12 +19,12 @@ repos:
         args: ["--fix"]
       - id: ruff-format
 
-  # mypy runs via the project interpreter so it picks up the `files`
-  # ratchet configured in pyproject.toml [tool.mypy].
+  # mypy runs via the project interpreter so it sees the installed
+  # dependencies and the pydantic plugin configured in pyproject.toml.
   - repo: local
     hooks:
       - id: mypy
-        name: mypy (type-clean modules)
+        name: mypy
         entry: python -m mypy
         language: system
         pass_filenames: false

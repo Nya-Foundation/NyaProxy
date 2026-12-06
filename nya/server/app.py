@@ -4,28 +4,28 @@ NyaProxy - A lightweight, header-based API proxy for managing authenticated upst
 """
 
 import argparse
+import asyncio
 import contextlib
+import importlib.resources
 import logging
 import os
-import time
+import shutil
+import signal
 from pathlib import Path
+from typing import Optional
 
 import uvicorn
 from fastapi import FastAPI, Request
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import JSONResponse, Response
+from starlette.responses import Response
 
 from .. import __version__
-from ..common.constants import (
-    DEFAULT_CONFIG_NAME,
-    DEFAULT_HOST,
-    DEFAULT_PORT,
-    RELOAD_DEBOUNCE_SECONDS,
-    WATCH_FILE,
-)
+from ..common.constants import DEFAULT_CONFIG_NAME, DEFAULT_HOST, DEFAULT_PORT
+from ..common.exceptions import ConfigurationError
 from ..common.logging import configure_logging
 from ..common.models import ProxyRequest
 from ..config.manager import ConfigManager
+from ..config.settings import Settings
 from ..core.proxy import NyaProxyCore
 from ..dashboard.api import DashboardAPI
 from ..services.metrics import PROMETHEUS_CONTENT_TYPE, MetricsCollector
@@ -38,49 +38,41 @@ logger = logging.getLogger(__name__)
 # configured level and file sink are applied again once config is loaded.
 configure_logging()
 
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+#: ``server`` sections read once at startup; changing them needs a restart.
+_RESTART_ONLY_SECTIONS = ("cors", "proxy", "timeouts", "dashboard")
+
 
 class NyaProxyApp:
-    """
-    Main NyaProxy application class
-    """
+    _loop: asyncio.AbstractEventLoop
 
-    def __init__(self, config_path=None):
-        self.config: ConfigManager = None
-
-        self._init_config(config_path=config_path)
-
-        self.core = None
-        self.metrics_collector = None
+    def __init__(
+        self,
+        config_path: Optional[str] = None,
+        remote_url: Optional[str] = None,
+        remote_api_key: Optional[str] = None,
+        remote_app_name: Optional[str] = None,
+        host: str = DEFAULT_HOST,
+        port: int = DEFAULT_PORT,
+    ):
+        self.host, self.port = host, port
+        self.config = ConfigManager(
+            config_path=config_path,
+            remote_url=remote_url,
+            remote_api_key=remote_api_key,
+            remote_app_name=remote_app_name,
+        )
         self.auth = AuthManager(config=self.config)
-        self.dashboard = None
+        self.metrics_collector = MetricsCollector()
+        self.core = NyaProxyCore(
+            config=self.config, metrics_collector=self.metrics_collector
+        )
+        self.dashboard: Optional[DashboardAPI] = None
 
-        # Create FastAPI app with middleware pre-configured
         self.app = self._create_main_app()
 
-    def _init_config(self, config_path=None) -> None:
-        config_path = config_path or os.environ.get("CONFIG_PATH")
-        remote_url = os.environ.get("REMOTE_CONFIG_URL")
-        remote_api_key = os.environ.get("REMOTE_CONFIG_API_KEY")
-        remote_app_name = os.environ.get("REMOTE_CONFIG_APP_NAME", "default")
-
-        try:
-            config = ConfigManager(
-                config_path=config_path,
-                remote_url=remote_url or None,
-                remote_api_key=remote_api_key or None,
-                remote_app_name=remote_app_name or None,
-                callback=trigger_reload,
-            )
-        except Exception as e:
-            logger.error(f"Failed to initialize config manager: {e}")
-            raise
-
-        self.config = config
-
-    def _create_main_app(self):
-        """
-        Create the main FastAPI application with middleware pre-configured
-        """
+    def _create_main_app(self) -> FastAPI:
         app = FastAPI(
             title="NyaProxy",
             description="A lightweight, header-based API proxy for managing authenticated upstream services",
@@ -89,7 +81,6 @@ class NyaProxyApp:
         )
 
         cors = self.config.settings.server.cors
-        logger.info(f"CORS settings: {cors}")
         app.add_middleware(
             CORSMiddleware,
             allow_origins=cors.allow_origins,
@@ -97,52 +88,46 @@ class NyaProxyApp:
             allow_methods=cors.allow_methods,
             allow_headers=cors.allow_headers,
         )
-
-        # Add auth middleware
         app.add_middleware(AuthMiddleware, auth=self.auth)
 
-        # Set up basic routes
-        self.setup_routes(app)
-
+        self._setup_routes(app)
+        self._mount_config_ui(app)
+        self._mount_dashboard(app)
+        # Registered last so the catch-all cannot shadow the mounts above.
+        self._setup_proxy_routes(app)
         return app
 
     @contextlib.asynccontextmanager
     async def lifespan(self, app):
-        """
-        Lifespan context manager for FastAPI
-        """
         logger.info("Starting NyaProxy...")
-        await self.init_nya_services()
+        self._loop = asyncio.get_running_loop()
+        self.init_logging()
+        self._warn_if_unauthenticated()
+        self.restore_runtime_state()
+
+        self.config.subscribe(self._on_settings_changed)
+        self._install_reload_signal()
+
         yield
+
         logger.info("NyaProxy is shutting down...")
-        await self.shutdown()
+        # Persist first, so a restart does not reset quotas or release
+        # quarantined keys.
+        self.persist_runtime_state()
+        await self.core.close()
 
-    def setup_routes(self, app):
-        """
-        Set up FastAPI routes
-        """
-
+    def _setup_routes(self, app: FastAPI) -> None:
         @app.get("/", include_in_schema=False)
         async def root():
-            """
-            Root endpoint
-            """
-            return JSONResponse(
-                content={"message": "Welcome to NyaProxy!"},
-                status_code=200,
-            )
+            return {"message": "Welcome to NyaProxy!"}
 
-        # Liveness endpoint for load balancers / container orchestrators
         @app.get("/health", include_in_schema=False)
         async def health():
             return {"status": "ok"}
 
-        # Info endpoint
         @app.get("/info")
         async def info():
-            """
-            Get information about the proxy.
-            """
+            """Get information about the proxy."""
             apis = {
                 name: {
                     "name": api.name,
@@ -151,59 +136,39 @@ class NyaProxyApp:
                 }
                 for name, api in self.config.settings.apis.items()
             }
-
             return {"status": "running", "version": __version__, "apis": apis}
 
-        # Prometheus metrics exposition endpoint
         @app.get("/metrics", include_in_schema=False)
         async def metrics():
-            """
-            Expose all metrics in the Prometheus exposition format.
-            """
-            if not self.metrics_collector:
-                return JSONResponse(
-                    status_code=503,
-                    content={"error": "Metrics collector not available"},
-                )
             return Response(
                 content=self.metrics_collector.render_prometheus(),
                 media_type=PROMETHEUS_CONTENT_TYPE,
             )
 
-    async def generic_proxy_request(self, request: Request):
-        """
-        Generic handler for all proxy requests.
-        """
-        if not self.core:
-            return JSONResponse(
-                status_code=503,
-                content={"error": "Proxy service is starting up or unavailable"},
+    def _setup_proxy_routes(self, app: FastAPI) -> None:
+        @app.api_route(
+            "/api/{path:path}",
+            methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
+            name="proxy_request",
+        )
+        async def proxy_request(request: Request):
+            return await self.core.handle_request(
+                await ProxyRequest.from_request(request)
             )
 
-        req = await ProxyRequest.from_request(request)
-        return await self.core.handle_request(req)
-
-    @staticmethod
-    def _server_address():
-        """The bind address chosen by the launcher (CLI, then environment)."""
-        host = os.environ.get("SERVER_HOST") or DEFAULT_HOST
-        port = os.environ.get("SERVER_PORT") or DEFAULT_PORT
-        return host, port
-
-    def _warn_if_unauthenticated(self):
-        host, _ = self._server_address()
+    def _warn_if_unauthenticated(self) -> None:
         if self.auth.is_auth_disabled():
-            if host not in ("127.0.0.1", "localhost", "::1"):
+            if self.host not in _LOOPBACK_HOSTS:
                 logger.warning(
-                    f"server.api_key is not set and NyaProxy is bound to {host}: "
+                    f"server.api_key is not set and NyaProxy is bound to {self.host}: "
                     "the proxy, dashboard, and config UI are reachable WITHOUT authentication. "
                     "Set server.api_key or bind to 127.0.0.1."
                 )
             return
 
-        # Auth is on, but a blank first entry (an unset ${VAR}, a stray '-' in
-        # YAML) leaves no master key. Proxying still works; the dashboard and
-        # config UI are locked, which is safe but baffling without a warning.
+        # A blank first entry leaves no master key. Proxying still works; the
+        # dashboard and config UI are locked, which is safe but baffling
+        # without a warning.
         if self.auth.master_key() is None:
             logger.warning(
                 "The first entry of server.api_key is empty, so no master key is "
@@ -211,148 +176,88 @@ class NyaProxyApp:
                 "Proxy traffic still works with the remaining keys."
             )
 
-    async def init_nya_services(self):
-        """
-        Initialize services for NyaProxy
-        """
-        try:
-            self.init_logging()
-            self._warn_if_unauthenticated()
-            # Create FastAPI app with middleware pre-configured
-
-            # Initialize metrics collector
-            self.init_metrics_collector()
-
-            self.init_core()
-            # Rate-limit windows and key cool-downs must survive the restart
-            # that applies a configuration change.
-            self.restore_runtime_state()
-            # Mount sub-applications for NyaProxy if available
-            self.init_config_ui()
-
-            # Initialize dashboard if enabled
-            self.init_dashboard()
-            # Initialize proxy routes last to act as a catch-all
-            self.setup_proxy_routes()
-
-        except Exception as e:
-            logger.error(f"Error during startup: {str(e)}")
-            raise
-
     def init_logging(self) -> None:
-        """
-        Initialize logging.
-        """
         log = self.config.settings.server.logging
         configure_logging(level=log.level, log_file=log.log_file, enabled=log.enabled)
 
-    def init_metrics_collector(self) -> None:
-        """
-        Initialize metrics collector.
-        """
-        self.metrics_collector = MetricsCollector()
-
-    def init_core(self) -> NyaProxyCore:
-        """
-        Initialize the core proxy handler.
-        """
-        core = NyaProxyCore(
-            config=self.config,
-            metrics_collector=self.metrics_collector,
-        )
-        logger.info("Proxy handler initialized")
-        self.core = core
-
-    def init_config_ui(self):
-        """
-        Initialize and mount configuration web server if available.
-        """
+    def _mount_config_ui(self, app: FastAPI) -> None:
+        """The browser config editor, when configuration is a local file."""
         orchestrator = self.config.orchestrator
         if orchestrator is None:
             logger.info("Config UI disabled: configuration is served remotely")
-            return False
+            return
 
-        host, port = self._server_address()
-        self.app.mount("/config", orchestrator.app, name="config_app")
+        app.mount("/config", orchestrator.app, name="config_app")
+        logger.info(f"Config UI at http://{self.host}:{self.port}/config/ui")
 
-        logger.info(
-            f"Configuration web server mounted at http://{host}:{port}/config/ui"
-        )
-        return True
-
-    def init_dashboard(self):
-        """
-        Initialize and mount dashboard if enabled.
-        """
+    def _mount_dashboard(self, app: FastAPI) -> None:
         if not self.config.settings.server.dashboard.enabled:
             logger.info("Dashboard disabled in configuration")
-            return False
+            return
 
-        host, port = self._server_address()
+        self.dashboard = DashboardAPI(enable_control=True)
+        self.dashboard.set_metrics_collector(self.metrics_collector)
+        self.dashboard.set_request_queue(self.core.request_queue)
+        self.dashboard.set_config_manager(self.config)
+        self.dashboard.app.add_middleware(AuthMiddleware, auth=self.auth)
 
+        app.mount("/dashboard", self.dashboard.app, name="dashboard_app")
+        logger.info(f"Dashboard at http://{self.host}:{self.port}/dashboard")
+
+    # ---------------------------------------------------------------- reload
+
+    def _install_reload_signal(self) -> None:
+        """SIGHUP re-reads the configuration source, for edits made on disk."""
+        if not hasattr(signal, "SIGHUP"):
+            return
         try:
-            self.dashboard = DashboardAPI(enable_control=True)
+            self._loop.add_signal_handler(signal.SIGHUP, self.config.reload)
+        except (NotImplementedError, RuntimeError, ValueError):
+            # Not the main thread, or a loop without signal support.
+            logger.debug("SIGHUP reload is unavailable in this environment")
 
-            # Set dependencies from the core
-            self.dashboard.set_metrics_collector(self.metrics_collector)
-            self.dashboard.set_request_queue(self.core.request_queue)
-            self.dashboard.set_config_manager(self.config)
+    def _on_settings_changed(self, old: Settings, new: Settings) -> None:
+        # Nacho reports changes on whichever thread made them.
+        self._loop.call_soon_threadsafe(self._apply_settings, old, new)
 
-            # Get the dashboard app and apply auth middleware before mounting
-            dashboard_app = self.dashboard.app
-
-            # Add auth middleware to dashboard app
-            dashboard_app.add_middleware(AuthMiddleware, auth=self.auth)
-
-            # Mount the dashboard app
-            self.app.mount("/dashboard", dashboard_app, name="dashboard_app")
-
-            logger.info(f"Dashboard mounted at http://{host}:{port}/dashboard")
-            return True
-
-        except Exception as e:
-            error_msg = f"Failed to initialize dashboard: {str(e)}"
-            logger.error(error_msg)
-            raise RuntimeError(error_msg)
-
-    def setup_proxy_routes(self):
+    def _apply_settings(self, old: Settings, new: Settings) -> None:
         """
-        Set up routes for proxying requests
-        """
-        logger.info("Setting up generic proxy routes")
+        Finish a reload on the event loop.
 
-        @self.app.api_route(
-            "/api/{path:path}",
-            methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
-            name="proxy_request",
-        )
-        async def proxy_request(request: Request):
-            return await self.generic_proxy_request(request)
+        Requests read the new settings as soon as they are swapped in; this
+        handles what is cached outside the request path.
+        """
+        if old.server.logging != new.server.logging:
+            self.init_logging()
+        self.core.apply_settings(new)
+        self._warn_if_unauthenticated()
+
+        stale = [
+            f"server.{section}"
+            for section in _RESTART_ONLY_SECTIONS
+            if getattr(old.server, section) != getattr(new.server, section)
+        ]
+        if stale:
+            logger.warning(
+                f"Configuration reloaded; restart NyaProxy to apply {', '.join(stale)}"
+            )
+        else:
+            logger.info("Configuration reloaded")
+
+    # ---------------------------------------------------------------- state
 
     def _state_path(self) -> Path:
-        """
-        Location of the file holding state that outlives the process.
-
-        The configured path is taken from the config manager rather than the
-        environment: the path can also arrive as a constructor argument, and
-        falling back to the working directory would make two instances
-        started from the same directory share one another's quotas.
-        """
-        config_path = getattr(self.config, "config_path", None) or os.environ.get(
-            "CONFIG_PATH"
-        )
-        return resolve_state_path(config_path)
+        # Next to the config file rather than the working directory, so two
+        # instances started from one directory do not share quotas.
+        return resolve_state_path(self.config.config_path)
 
     def restore_runtime_state(self) -> int:
         """
         Re-apply rate-limit windows and key cool-downs from the previous run.
 
-        Returns the number of staged limiter entries. Failure here is never
-        fatal: cold counters are a degradation, refusing to start is an
-        outage.
+        Returns the number of staged limiter entries. Never fatal: cold
+        counters are a degradation, refusing to start is an outage.
         """
-        if not self.core or not getattr(self.core, "control", None):
-            return 0
         try:
             state = load_state(self._state_path())
             if not state:
@@ -367,45 +272,20 @@ class NyaProxyApp:
 
     def persist_runtime_state(self) -> bool:
         """Write rate-limit windows and key cool-downs for the next run."""
-        if not self.core or not getattr(self.core, "control", None):
-            return False
         try:
             return save_state(self._state_path(), self.core.control.export_state())
         except Exception as e:
             logger.warning(f"Could not persist runtime state: {e}")
             return False
 
-    async def shutdown(self):
-        """
-        Clean up resources on shutdown.
-        """
-
-        logger.info("Shutting down NyaProxy")
-
-        # Persist before tearing anything down, so a restart triggered by a
-        # config change does not reset quotas or release quarantined keys.
-        self.persist_runtime_state()
-
-        # Close proxy handler client
-        if self.core and hasattr(self.core, "request_executor"):
-            try:
-                await self.core.request_executor.close()
-                logger.info("Request executor closed successfully")
-            except Exception as e:
-                logger.error(f"Error closing request executor: {e}")
-
 
 def parse_args():
-    """
-    Parse command line arguments.
-    """
     parser = argparse.ArgumentParser(
         description="NyaProxy - API proxy with dynamic token rotation"
     )
     parser.add_argument("--config", "-c", help="Path to configuration file")
     parser.add_argument("--port", "-p", type=int, help="Port to run the proxy on")
     parser.add_argument("--host", "-H", type=str, help="Host to run the proxy on")
-
     parser.add_argument(
         "--remote-url",
         "-r",
@@ -418,155 +298,122 @@ def parse_args():
         type=str,
         help="API key for the remote config server [optional]",
     )
-
     parser.add_argument(
         "--remote-app-name",
         "-a",
         type=str,
         help="Name of the remote application for config [optional]",
     )
-
     parser.add_argument(
-        "--no-reload",
+        "--allow-unauthenticated",
         action="store_true",
-        help="Disable the file-watch supervisor; config changes then require a manual restart",
+        help="Start on a non-loopback host even though server.api_key is not set",
     )
     parser.add_argument(
         "--check-config",
         action="store_true",
         help="Validate configuration and exit without starting the server",
     )
+    # Accepted so existing commands keep working: configuration changes are
+    # applied in-process now, so there is no reload supervisor to disable.
+    parser.add_argument("--no-reload", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--version", action="version", version=f"NyaProxy {__version__}"
     )
     return parser.parse_args()
 
 
-def create_app():
+def _resolve_config_path(requested: Optional[str], *, create: bool) -> str:
     """
-    Create the FastAPI application with the NyaProxy app
+    The local configuration file to use.
+
+    With nothing requested this is ``config.yaml`` in the working directory,
+    seeded from the packaged starter config on a first run when ``create``.
     """
-    nya_proxy_app = NyaProxyApp()
-    return nya_proxy_app.app
+    if requested:
+        if not os.path.isfile(requested):
+            raise SystemExit(f"Configuration file not found: {requested}")
+        return requested
 
-
-_last_reload_trigger = 0.0
-
-
-def trigger_reload(**kwargs):
-    """
-    Trigger a reload of the application by touching the file uvicorn watches.
-
-    Restarting is how a configuration change is applied, so this is on the
-    path of every edit made through the config UI.
-    """
-    global _last_reload_trigger
-
-    if os.environ.get("DISABLE_HOT_RELOAD"):
-        logger.warning(
-            "Configuration changed but hot-reload is disabled; "
-            "restart NyaProxy to apply the new settings"
-        )
-        return
-
-    # A UI save can emit several change events in quick succession, and each
-    # restart drops in-flight requests. Collapse a burst into one reload.
-    now = time.monotonic()
-    if now - _last_reload_trigger < RELOAD_DEBOUNCE_SECONDS:
-        logger.debug("Configuration changed again; reload already pending")
-        return
-    _last_reload_trigger = now
-
-    logger.info("Configuration changed, triggering reload...")
-    with open(WATCH_FILE, "a") as f:
-        f.write("reload\n")
-
-
-def main():
-    """
-    Main entry point for NyaProxy.
-    """
-    args = parse_args()
-
-    # Bind address priority: CLI, environment, built-in loopback default.
-    # The configuration source is selected independently by CLI/environment.
-
-    requested_config = args.config or os.environ.get("CONFIG_PATH")
-    host = args.host or os.environ.get("SERVER_HOST") or DEFAULT_HOST
-    port = args.port or os.environ.get("SERVER_PORT") or DEFAULT_PORT
-    remote_url = args.remote_url or os.environ.get("REMOTE_CONFIG_URL")
-    remote_api_key = args.remote_api_key or os.environ.get("REMOTE_CONFIG_API_KEY")
-    remote_app_name = args.remote_app_name or os.environ.get("REMOTE_CONFIG_APP_NAME")
-    config_path = requested_config
-
-    import importlib.resources as pkg_resources
-
-    import nya
-
-    check_config = getattr(args, "check_config", False)
-
-    if requested_config and not os.path.isfile(requested_config) and not remote_url:
-        raise SystemExit(f"Configuration file not found: {requested_config}")
-
-    if check_config and not config_path and not remote_url:
-        candidate = os.path.join(os.getcwd(), DEFAULT_CONFIG_NAME)
-        if not os.path.isfile(candidate):
+    config_path = os.path.join(os.getcwd(), DEFAULT_CONFIG_NAME)
+    if not os.path.exists(config_path):
+        if not create:
             raise SystemExit(
                 "No configuration file to validate; pass --config or create config.yaml"
             )
-        config_path = candidate
+        starter = importlib.resources.files("nya") / DEFAULT_CONFIG_NAME
+        with importlib.resources.as_file(starter) as default_config:
+            shutil.copy(default_config, config_path)
+        logger.warning(f"No config file provided, created a starter at {config_path}")
+    return config_path
 
-    # Create a starter config only for a normal first run with no source selected.
-    if not check_config and not config_path and not remote_url:
-        cwd = os.getcwd()
-        config_path = os.path.join(cwd, DEFAULT_CONFIG_NAME)
 
-        # if config file does not exist, copy the default config from package resources to current directory
-        if not os.path.exists(config_path):
-            import shutil
+def create_app() -> FastAPI:
+    """
+    Application factory configured from the environment, for running under an
+    external ASGI server (``uvicorn nya.server.app:create_app --factory``).
+    """
+    return NyaProxyApp(
+        config_path=os.environ.get("CONFIG_PATH"),
+        remote_url=os.environ.get("REMOTE_CONFIG_URL") or None,
+        remote_api_key=os.environ.get("REMOTE_CONFIG_API_KEY") or None,
+        remote_app_name=os.environ.get("REMOTE_CONFIG_APP_NAME") or None,
+        host=os.environ.get("SERVER_HOST") or DEFAULT_HOST,
+        port=int(os.environ.get("SERVER_PORT") or DEFAULT_PORT),
+    ).app
 
-            # Import the nya module to access the default config file
-            with pkg_resources.path(nya, DEFAULT_CONFIG_NAME) as default_config:
-                shutil.copy(default_config, config_path)
-            logger.warning(
-                f"No config file provided, create default configuration at {config_path}"
-            )
 
-    os.environ["SERVER_HOST"] = host
-    os.environ["SERVER_PORT"] = str(port)
+def main():
+    args = parse_args()
 
-    if config_path:
-        os.environ["CONFIG_PATH"] = config_path
-    if remote_url:
-        os.environ["REMOTE_CONFIG_URL"] = remote_url
-    if remote_api_key:
-        os.environ["REMOTE_CONFIG_API_KEY"] = remote_api_key
-    if remote_app_name:
-        os.environ["REMOTE_CONFIG_APP_NAME"] = remote_app_name
-    if args.no_reload:
-        os.environ["DISABLE_HOT_RELOAD"] = "1"
+    # Each setting: CLI, then environment, then the built-in default.
+    host = args.host or os.environ.get("SERVER_HOST") or DEFAULT_HOST
+    port = int(args.port or os.environ.get("SERVER_PORT") or DEFAULT_PORT)
+    remote_url = args.remote_url or os.environ.get("REMOTE_CONFIG_URL")
+    config_path = None
+    if not remote_url:
+        config_path = _resolve_config_path(
+            args.config or os.environ.get("CONFIG_PATH"), create=not args.check_config
+        )
 
-    if check_config:
-        ConfigManager(
+    try:
+        nya_app = NyaProxyApp(
             config_path=config_path,
             remote_url=remote_url or None,
-            remote_api_key=remote_api_key or None,
-            remote_app_name=remote_app_name or None,
+            remote_api_key=args.remote_api_key
+            or os.environ.get("REMOTE_CONFIG_API_KEY"),
+            remote_app_name=args.remote_app_name
+            or os.environ.get("REMOTE_CONFIG_APP_NAME"),
+            host=host,
+            port=port,
         )
-        source = remote_url or config_path
-        print(f"Configuration valid: {source}")
+    except ConfigurationError as e:
+        raise SystemExit("Invalid configuration:\n  " + "\n  ".join(e.errors))
+
+    if args.check_config:
+        print(f"Configuration valid: {remote_url or config_path}")
         return
 
+    if (
+        nya_app.auth.is_auth_disabled()
+        and host not in _LOOPBACK_HOSTS
+        and not args.allow_unauthenticated
+    ):
+        raise SystemExit(
+            f"Refusing to start: server.api_key is not set and the bind host is "
+            f"{host}, so the proxy, dashboard, and config UI would be open to "
+            "anyone who can reach it. Set server.api_key, bind to 127.0.0.1, or "
+            "pass --allow-unauthenticated."
+        )
+
     uvicorn.run(
-        "nya.server.app:create_app",
+        nya_app.app,
         host=host,
-        port=int(port),
-        reload=not args.no_reload,
-        reload_includes=None if args.no_reload else [WATCH_FILE],
+        port=port,
         timeout_keep_alive=30,
         server_header=False,
         # Uvicorn's default config would replace the shared handlers with its
-        # own formatters; None leaves our interceptor in place.
+        # own formatters; None leaves ours in place.
         log_config=None,
         # Forwarded client addresses are resolved by NyaProxy after checking
         # server.trusted_proxies. Letting Uvicorn do this first would allow a

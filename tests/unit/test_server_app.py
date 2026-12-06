@@ -1,500 +1,261 @@
-import argparse
-import contextlib
+"""The assembled application: routes, live reload, state, and the launcher."""
+
 import logging
-import os
+import sys
 import time
-from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI, Request
-from starlette.responses import JSONResponse
+import yaml
+from starlette.responses import Response
 from starlette.testclient import TestClient
 
-from nya.config.settings import DashboardSettings, LoggingSettings
 from nya.server import app as server_app
 from nya.server.app import NyaProxyApp
-from tests.unit.core_helpers import CoreConfig
+
+AUTH = {"Authorization": "Bearer master"}
 
 
-class AppConfig(CoreConfig):
-    def __init__(self):
-        super().__init__()
-        self.orchestrator = SimpleNamespace(app=FastAPI())
-        self.api_keys = None
-        self.dashboard_enabled = True
-
-    @property
-    def settings(self):
-        settings = super().settings
-        server = settings.server.model_copy(
-            update={
-                "dashboard": DashboardSettings(enabled=self.dashboard_enabled),
-                "logging": LoggingSettings(log_file=os.devnull),
+def write_config(tmp_path, **root):
+    config = {
+        "server": {"api_key": ["master", "client"], "logging": {"enabled": False}},
+        "apis": {
+            "mock": {
+                "name": "Mock",
+                "endpoint": "https://upstream.test",
+                "aliases": ["alias"],
+                "headers": {"Authorization": "Bearer ${{keys}}"},
+                "variables": {"keys": ["k1"]},
             }
-        )
-        return settings.model_copy(update={"server": server})
+        },
+    }
+    config.update(root)
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    return str(path)
 
 
-class FakeCore:
-    def __init__(self, config, metrics_collector):
-        self.config = config
-        self.metrics_collector = metrics_collector
-        self.request_queue = object()
-        self.request_executor = SimpleNamespace(close=self.close)
-        self.closed = False
-
-    async def close(self):
-        self.closed = True
-
-    async def handle_request(self, request):
-        return JSONResponse({"path": str(request._url.path), "ip": request.ip})
+def wait_until(predicate, timeout=2.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
 
 
-class FakeMetricsCollector:
-    def __init__(self):
-        self.rendered = "nya_requests_total 1\n"
+@pytest.fixture
+def running(tmp_path):
+    """A started app whose upstream calls are answered locally."""
+    nya_app = NyaProxyApp(config_path=write_config(tmp_path))
+    seen = []
+    with TestClient(nya_app.app) as client:
 
-    def render_prometheus(self):
-        return self.rendered
+        async def fake_execute(request):
+            seen.append(request.url)
+            return Response(b"upstream", status_code=200)
 
-
-class FakeDashboard:
-    def __init__(self, enable_control):
-        self.enable_control = enable_control
-        self.app = FastAPI()
-        self.metrics_collector = None
-        self.request_queue = None
-        self.config_manager = None
-
-    def set_metrics_collector(self, metrics):
-        self.metrics_collector = metrics
-
-    def set_request_queue(self, queue):
-        self.request_queue = queue
-
-    def set_config_manager(self, config):
-        self.config_manager = config
+        nya_app.core.request_executor.execute = fake_execute
+        yield nya_app, client, seen
 
 
-_DEFAULT_CONFIG = object()
-
-
-def make_app_instance(config=_DEFAULT_CONFIG):
-    app = object.__new__(NyaProxyApp)
-    app.config = AppConfig() if config is _DEFAULT_CONFIG else config
-    app.core = None
-    app.auth = SimpleNamespace(
-        get_api_key=lambda: None,
-        is_auth_disabled=lambda: True,
-        master_key=lambda: None,
-    )
-    app.dashboard = None
-    app.metrics_collector = None
-    return app
-
-
-def test_create_main_app_registers_public_routes_and_metrics():
-    instance = make_app_instance()
-    instance.metrics_collector = FakeMetricsCollector()
-
-    client = TestClient(instance._create_main_app())
+def test_only_liveness_routes_are_public(running):
+    _, client, _ = running
 
     assert client.get("/").json() == {"message": "Welcome to NyaProxy!"}
     assert client.get("/health").json() == {"status": "ok"}
-    assert client.get("/info").json()["apis"]["mock"]["aliases"] == ["alias"]
-    metrics = client.get("/metrics")
-    assert metrics.status_code == 200
-    assert metrics.text == "nya_requests_total 1\n"
+    assert client.get("/info").status_code == 403
+    assert client.get("/metrics").status_code == 403
+    assert client.get("/api/mock/v1").status_code == 403
 
 
-def test_constructor_and_auth_logging_metric_initializers(monkeypatch):
-    class FakeConfigManager(AppConfig):
-        def __init__(self, **kwargs):
-            super().__init__()
+def test_info_metrics_proxy_and_admin_surfaces(running):
+    _, client, seen = running
 
-    monkeypatch.setattr(server_app, "ConfigManager", FakeConfigManager)
-    created = NyaProxyApp(config_path="config.yaml")
-
-    assert isinstance(created.config, FakeConfigManager)
-    assert created.core is None
-    assert created.dashboard is None
-    created.init_logging()
-    created.init_metrics_collector()
-    assert created.metrics_collector is not None
-
-
-def test_metrics_route_reports_unavailable_without_collector():
-    instance = make_app_instance()
-    client = TestClient(instance._create_main_app())
-
-    assert client.get("/metrics").status_code == 503
+    info = client.get("/info", headers=AUTH).json()
+    assert info["apis"]["mock"]["aliases"] == ["alias"]
+    assert client.get("/api/alias/v1/x?y=1", headers=AUTH).text == "upstream"
+    assert seen == ["https://upstream.test/v1/x?y=1"]
+    assert "nyaproxy_queue_hits_total" in client.get("/metrics", headers=AUTH).text
+    assert client.get("/dashboard/api/queue", headers=AUTH).status_code == 200
+    assert client.get("/config/ui", headers=AUTH).status_code == 200
+    assert (
+        client.get("/dashboard/api/queue", headers={"Authorization": "Bearer client"})
+    ).status_code == 401
 
 
-@pytest.mark.asyncio
-async def test_lifespan_initializes_and_shuts_down_services():
-    instance = make_app_instance()
-    calls = []
+def test_dashboard_can_be_disabled(tmp_path):
+    path = write_config(tmp_path)
+    config = yaml.safe_load(open(path))
+    config["server"]["dashboard"] = {"enabled": False}
+    open(path, "w").write(yaml.safe_dump(config))
 
-    async def init_services():
-        calls.append("init")
-
-    async def shutdown():
-        calls.append("shutdown")
-
-    instance.init_nya_services = init_services
-    instance.shutdown = shutdown
-
-    async with instance.lifespan(FastAPI()):
-        calls.append("inside")
-
-    assert calls == ["init", "inside", "shutdown"]
+    with TestClient(NyaProxyApp(config_path=path).app) as client:
+        assert client.get("/dashboard/api/queue", headers=AUTH).status_code == 404
 
 
-@pytest.mark.asyncio
-async def test_generic_proxy_request_handles_unready_and_ready_core():
-    instance = make_app_instance()
-    app = FastAPI()
+def test_api_changes_apply_without_a_restart(running):
+    nya_app, client, seen = running
+    client.get("/api/mock/v1", headers=AUTH)
 
-    @app.get("/api/{path:path}")
-    async def route(request: Request):
-        return await instance.generic_proxy_request(request)
+    nya_app.config.client.set("apis.mock.endpoint", "https://moved.test")
+    assert wait_until(
+        lambda: nya_app.config.api("mock").endpoint == "https://moved.test"
+    )
+    client.get("/api/mock/v1", headers=AUTH)
 
-    assert TestClient(app).get("/api/mock").status_code == 503
-
-    instance.core = FakeCore(instance.config, FakeMetricsCollector())
-    response = TestClient(app).get("/api/mock", headers={"x-real-ip": "203.0.113.5"})
-    assert response.status_code == 200
-    assert response.json()["path"] == "/api/mock"
+    assert seen == ["https://upstream.test/v1", "https://moved.test/v1"]
 
 
-def test_service_initializers_mount_config_ui_dashboard_and_proxy_routes(monkeypatch):
-    config = AppConfig()
-    instance = make_app_instance(config)
-    instance.app = FastAPI()
-    instance.metrics_collector = FakeMetricsCollector()
-    instance.auth = SimpleNamespace(get_api_key=lambda: None)
-    instance.core = FakeCore(config, instance.metrics_collector)
+def test_removed_api_stops_routing_and_its_state_is_dropped(running):
+    nya_app, client, _ = running
+    client.get("/api/mock/v1", headers=AUTH)
+    assert nya_app.core.control.rate_limiters
 
-    monkeypatch.setattr(server_app, "DashboardAPI", FakeDashboard)
+    apis = nya_app.config.client.get("apis")
+    apis["other"] = apis.pop("mock")
+    nya_app.config.client.set("apis", apis)
 
-    assert instance.init_config_ui() is True
-    assert instance.init_dashboard() is True
-    instance.setup_proxy_routes()
-
-    client = TestClient(instance.app)
-    assert client.get("/api/mock").status_code == 200
-    assert client.post("/api/mock").status_code == 200
-    assert client.put("/api/mock").status_code == 200
-    assert client.delete("/api/mock").status_code == 200
-    assert client.patch("/api/mock").status_code == 200
-    assert client.head("/api/mock").status_code == 200
+    assert wait_until(lambda: not nya_app.core.control.rate_limiters)
+    assert client.get("/api/mock/v1", headers=AUTH).status_code == 404
+    assert client.get("/api/other/v1", headers=AUTH).status_code == 200
 
 
-def test_config_ui_and_dashboard_skip_when_disabled():
-    config = AppConfig()
-    config.orchestrator = None
-    instance = make_app_instance(config)
-    instance.app = FastAPI()
-    assert instance.init_config_ui() is False
+def test_invalid_change_is_rejected_and_the_old_settings_stay(running, caplog):
+    nya_app, client, _ = running
 
-    config = AppConfig()
-    config.dashboard_enabled = False
-    instance = make_app_instance(config)
-    assert instance.init_dashboard() is False
+    with caplog.at_level(logging.ERROR):
+        nya_app.config.client.set("default_settings.key_variable", "tokens")
+
+    assert "missing key variable 'tokens'" in caplog.text
+    assert nya_app.config.api("mock").key_variable == "keys"
+    assert client.get("/api/mock/v1", headers=AUTH).status_code == 200
 
 
-def test_dashboard_initialization_wraps_failures(monkeypatch):
-    def bad_dashboard(*args, **kwargs):
-        raise RuntimeError("boom")
+def test_reload_reads_edits_made_on_disk(running):
+    nya_app, _, _ = running
+    path = nya_app.config.config_path
+    config = yaml.safe_load(open(path))
+    config["default_settings"] = {"queue": {"max_size": 7}}
+    open(path, "w").write(yaml.safe_dump(config))
 
-    instance = make_app_instance(AppConfig())
-    instance.app = FastAPI()
-    instance.metrics_collector = FakeMetricsCollector()
-    instance.core = SimpleNamespace(request_queue=object())
-    monkeypatch.setattr(server_app, "DashboardAPI", bad_dashboard)
+    nya_app.config.reload()
 
-    with pytest.raises(RuntimeError, match="Failed to initialize dashboard"):
-        instance.init_dashboard()
+    assert nya_app.config.api("mock").queue.max_size == 7
 
 
-@pytest.mark.asyncio
-async def test_init_services_calls_each_initializer_in_order(monkeypatch):
-    instance = make_app_instance()
-    calls = []
+def test_key_change_applies_live_and_cors_change_asks_for_a_restart(running, caplog):
+    nya_app, client, _ = running
 
-    instance.init_logging = lambda: calls.append("logging")
-    instance.init_metrics_collector = lambda: calls.append("metrics")
-    instance.init_core = lambda: calls.append("core")
-    instance.init_config_ui = lambda: calls.append("config")
-    instance.init_dashboard = lambda: calls.append("dashboard")
-    instance.setup_proxy_routes = lambda: calls.append("routes")
-
-    await instance.init_nya_services()
-
-    assert calls == ["logging", "metrics", "core", "config", "dashboard", "routes"]
-
-
-def test_warn_if_unauthenticated_fires_only_on_public_bind(monkeypatch):
-    messages = []
-
-    class _Capture(logging.Handler):
-        def emit(self, record):
-            messages.append(record.getMessage())
-
-    handler = _Capture(level=logging.WARNING)
-    root = logging.getLogger()
-    root.addHandler(handler)
-    try:
-        instance = make_app_instance()
-
-        monkeypatch.setenv("SERVER_HOST", "0.0.0.0")
-        instance._warn_if_unauthenticated()
-        assert any("WITHOUT authentication" in m for m in messages)
-
-        messages.clear()
-        monkeypatch.setenv("SERVER_HOST", "127.0.0.1")
-        instance._warn_if_unauthenticated()
-        assert not messages
-
-        # Auth enabled with a real master key: never warn, even on a public bind
-        messages.clear()
-        instance.auth = SimpleNamespace(
-            is_auth_disabled=lambda: False, master_key=lambda: "master"
+    with caplog.at_level(logging.WARNING):
+        nya_app.config.client.set("server.api_key", ["rotated"])
+        nya_app.config.client.set("server.cors.allow_origins", ["https://a.test"])
+        assert wait_until(
+            lambda: "restart NyaProxy to apply server.cors" in caplog.text
         )
-        monkeypatch.setenv("SERVER_HOST", "0.0.0.0")
-        instance._warn_if_unauthenticated()
-        assert not messages
 
-        # Auth enabled but the master entry is blank: admin surfaces are
-        # locked, which needs to be said out loud.
-        messages.clear()
-        instance.auth = SimpleNamespace(
-            is_auth_disabled=lambda: False, master_key=lambda: None
-        )
-        instance._warn_if_unauthenticated()
-        assert any("no master key is configured" in m for m in messages)
-    finally:
-        root.removeHandler(handler)
+    assert client.get("/info", headers=AUTH).status_code == 403
+    assert client.get("/info", headers={"Authorization": "Bearer rotated"}).is_success
+    assert nya_app.config.orchestrator.auth.api_key == "rotated"
 
 
-@pytest.mark.asyncio
-async def test_init_services_logs_and_reraises_initializer_failure():
-    instance = make_app_instance()
-    instance.init_logging = lambda: (_ for _ in ()).throw(
-        RuntimeError("startup failed")
+def test_limiter_state_survives_a_restart(tmp_path):
+    path = write_config(
+        tmp_path,
+        default_settings={"rate_limit": {"enabled": True, "key_rate_limit": "1/h"}},
     )
 
-    with pytest.raises(RuntimeError, match="startup failed"):
-        await instance.init_nya_services()
+    def start():
+        nya_app = NyaProxyApp(config_path=path)
+
+        async def fake_execute(request):
+            return Response(status_code=200)
+
+        return nya_app, fake_execute
+
+    nya_app, fake_execute = start()
+    with TestClient(nya_app.app) as client:
+        nya_app.core.request_executor.execute = fake_execute
+        assert client.get("/api/mock/v1", headers=AUTH).status_code == 200
+    assert (tmp_path / ".nya_state.json").exists()
+
+    nya_app, fake_execute = start()
+    with TestClient(nya_app.app):
+        api = nya_app.config.api("mock")
+        assert nya_app.core.control.key_limiter("mock", api, "k1").is_limited()
 
 
-@pytest.mark.asyncio
-async def test_shutdown_closes_request_executor_and_logs_close_errors():
-    instance = make_app_instance()
-    core = FakeCore(instance.config, FakeMetricsCollector())
-    instance.core = core
-
-    await instance.shutdown()
-    assert core.closed is True
-
-    async def bad_close():
-        raise RuntimeError("boom")
-
-    instance.core = SimpleNamespace(request_executor=SimpleNamespace(close=bad_close))
-    await instance.shutdown()
+# ---------------------------------------------------------------- launcher
 
 
-def test_init_config_reads_environment_and_auth_guard(monkeypatch):
+def run_main(monkeypatch, *argv):
     captured = {}
-
-    class FakeConfigManager(AppConfig):
-        def __init__(self, **kwargs):
-            super().__init__()
-            captured.update(kwargs)
-
-    monkeypatch.setenv("CONFIG_PATH", "config.yaml")
-    monkeypatch.setenv("REMOTE_CONFIG_URL", "https://remote.test")
-    monkeypatch.setenv("REMOTE_CONFIG_API_KEY", "secret")
-    monkeypatch.setenv("REMOTE_CONFIG_APP_NAME", "nya")
-    monkeypatch.setattr(server_app, "ConfigManager", FakeConfigManager)
-
-    instance = make_app_instance()
-    instance._init_config()
-
-    assert captured["config_path"] == "config.yaml"
-    assert captured["remote_url"] == "https://remote.test"
-    assert instance.config is not None
-
-
-def test_init_config_wraps_config_manager_failures(monkeypatch):
-    class BrokenConfigManager:
-        def __init__(self, **kwargs):
-            raise RuntimeError("bad config")
-
-    monkeypatch.setattr(server_app, "ConfigManager", BrokenConfigManager)
-    instance = make_app_instance()
-
-    with pytest.raises(RuntimeError, match="bad config"):
-        instance._init_config(config_path="bad.yaml")
-
-
-def test_init_core_wires_core(monkeypatch):
-    instance = make_app_instance(AppConfig())
-    instance.metrics_collector = FakeMetricsCollector()
-    monkeypatch.setattr(server_app, "NyaProxyCore", FakeCore)
-
-    instance.init_core()
-
-    assert isinstance(instance.core, FakeCore)
-
-
-def test_parse_args_and_trigger_reload(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "argv", ["nyaproxy", *argv])
     monkeypatch.setattr(
-        "sys.argv",
-        ["nyaproxy", "--config", "c.yaml", "--port", "9000", "--host", "127.0.0.1"],
+        server_app.uvicorn, "run", lambda app, **kw: captured.update(app=app, **kw)
     )
-    args = server_app.parse_args()
-    assert args.config == "c.yaml"
-    assert args.port == 9000
-    assert args.host == "127.0.0.1"
-
-    watch_file = tmp_path / "reload.watch"
-    monkeypatch.setattr(server_app, "WATCH_FILE", str(watch_file))
-    monkeypatch.delenv("DISABLE_HOT_RELOAD", raising=False)
-    monkeypatch.setattr(server_app, "_last_reload_trigger", 0.0)
-
-    # A save in the config UI can emit several change events; each restart
-    # drops in-flight requests, so a burst must collapse into one reload.
-    server_app.trigger_reload()
-    server_app.trigger_reload()
-    assert watch_file.read_text() == "reload\n"
-
-    # Once the debounce window has passed, a later change reloads again.
-    monkeypatch.setattr(
-        server_app,
-        "_last_reload_trigger",
-        time.monotonic() - server_app.RELOAD_DEBOUNCE_SECONDS - 1,
-    )
-    server_app.trigger_reload()
-    assert watch_file.read_text() == "reload\nreload\n"
-
-    # With hot-reload disabled the watch file must stay untouched
-    monkeypatch.setenv("DISABLE_HOT_RELOAD", "1")
-    monkeypatch.setattr(server_app, "_last_reload_trigger", 0.0)
-    server_app.trigger_reload()
-    assert watch_file.read_text() == "reload\nreload\n"
-
-
-def test_parse_args_supports_remote_options(monkeypatch):
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "nyaproxy",
-            "--remote-url",
-            "https://remote.test",
-            "--remote-api-key",
-            "secret",
-            "--remote-app-name",
-            "nya",
-        ],
-    )
-
-    args = server_app.parse_args()
-
-    assert args.remote_url == "https://remote.test"
-    assert args.remote_api_key == "secret"
-    assert args.remote_app_name == "nya"
-
-
-def test_create_app_instantiates_nya_proxy_app(monkeypatch):
-    fake_fastapi = FastAPI()
-
-    class FakeNyaProxyApp:
-        def __init__(self):
-            self.app = fake_fastapi
-
-    monkeypatch.setattr(server_app, "NyaProxyApp", FakeNyaProxyApp)
-
-    assert server_app.create_app() is fake_fastapi
-
-
-def test_main_sets_environment_and_runs_uvicorn(monkeypatch, tmp_path):
-    schema = tmp_path / "schema.json"
-    schema.write_text("{}")
-    captured = {}
-
-    @contextlib.contextmanager
-    def fake_resource_path(package, name):
-        yield schema
-
-    monkeypatch.setattr(
-        server_app,
-        "parse_args",
-        lambda: argparse.Namespace(
-            config="config.yaml",
-            host="127.0.0.2",
-            port=9911,
-            remote_url="https://remote.test",
-            remote_api_key="secret",
-            remote_app_name="nya",
-            no_reload=False,
-        ),
-    )
-    monkeypatch.setattr(
-        server_app.uvicorn, "run", lambda *args, **kwargs: captured.update(kwargs)
-    )
-    monkeypatch.setattr("importlib.resources.path", fake_resource_path)
-
+    for name in ("CONFIG_PATH", "REMOTE_CONFIG_URL", "SERVER_HOST", "SERVER_PORT"):
+        monkeypatch.delenv(name, raising=False)
     server_app.main()
+    return captured
 
-    assert os.environ["CONFIG_PATH"] == "config.yaml"
-    assert os.environ["SERVER_HOST"] == "127.0.0.2"
-    assert os.environ["SERVER_PORT"] == "9911"
-    assert os.environ["REMOTE_CONFIG_URL"] == "https://remote.test"
-    assert captured["host"] == "127.0.0.2"
-    assert captured["port"] == 9911
+
+def test_main_serves_the_app_on_the_requested_address(monkeypatch, tmp_path):
+    path = write_config(tmp_path)
+
+    captured = run_main(
+        monkeypatch, "--config", path, "--host", "0.0.0.0", "-p", "9911", "--no-reload"
+    )
+
+    assert (captured["host"], captured["port"]) == ("0.0.0.0", 9911)
     assert captured["proxy_headers"] is False
+    assert "reload" not in captured
+    assert captured["app"].title == "NyaProxy"
 
 
-def test_main_copies_default_config_when_no_config_is_available(monkeypatch, tmp_path):
-    schema = tmp_path / "schema.json"
-    default_config = tmp_path / "package-config.yaml"
-    workdir = tmp_path / "work"
-    workdir.mkdir()
-    schema.write_text("{}")
-    default_config.write_text("server: {}\n")
-    captured = {}
+def test_main_refuses_a_public_bind_without_a_key(monkeypatch, tmp_path):
+    path = write_config(tmp_path, server={})
 
-    @contextlib.contextmanager
-    def fake_resource_path(package, name):
-        yield default_config
+    with pytest.raises(SystemExit, match="Refusing to start"):
+        run_main(monkeypatch, "--config", path, "--host", "0.0.0.0")
 
-    monkeypatch.chdir(workdir)
-    monkeypatch.delenv("CONFIG_PATH", raising=False)
+    assert run_main(monkeypatch, "--config", path)["host"] == "127.0.0.1"
+    assert run_main(
+        monkeypatch, "--config", path, "--host", "0.0.0.0", "--allow-unauthenticated"
+    )
+
+
+def test_main_reports_configuration_errors_and_missing_files(monkeypatch, tmp_path):
+    path = write_config(tmp_path, default_settings={"queue": {"max_size": 0}})
+
+    with pytest.raises(SystemExit, match="default_settings.queue.max_size"):
+        run_main(monkeypatch, "--config", path)
+    with pytest.raises(SystemExit, match="not found"):
+        run_main(monkeypatch, "--config", str(tmp_path / "absent.yaml"))
+
+
+def test_check_config_validates_without_serving(monkeypatch, tmp_path, capsys):
+    path = write_config(tmp_path)
+
+    assert run_main(monkeypatch, "--config", path, "--check-config") == {}
+    assert f"Configuration valid: {path}" in capsys.readouterr().out
+
+    monkeypatch.chdir(tmp_path / "..")
+    with pytest.raises(SystemExit, match="No configuration file to validate"):
+        run_main(monkeypatch, "--check-config")
+
+
+def test_first_run_creates_a_starter_config(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    captured = run_main(monkeypatch)
+
+    assert (tmp_path / "config.yaml").exists()
+    assert captured["host"] == "127.0.0.1"
+
+
+def test_create_app_is_configured_from_the_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONFIG_PATH", write_config(tmp_path))
+    monkeypatch.setenv("SERVER_PORT", "9000")
     monkeypatch.delenv("REMOTE_CONFIG_URL", raising=False)
-    monkeypatch.delenv("SERVER_HOST", raising=False)
-    monkeypatch.delenv("SERVER_PORT", raising=False)
-    monkeypatch.setattr(
-        server_app,
-        "parse_args",
-        lambda: argparse.Namespace(
-            config=None,
-            host=None,
-            port=None,
-            remote_url=None,
-            remote_api_key=None,
-            remote_app_name=None,
-            no_reload=False,
-        ),
-    )
-    monkeypatch.setattr(
-        server_app.uvicorn, "run", lambda *args, **kwargs: captured.update(kwargs)
-    )
-    monkeypatch.setattr("importlib.resources.path", fake_resource_path)
 
-    server_app.main()
-
-    copied = workdir / server_app.DEFAULT_CONFIG_NAME
-    assert copied.read_text() == "server: {}\n"
-    assert os.environ["CONFIG_PATH"] == str(copied)
-    assert captured["host"] == server_app.DEFAULT_HOST
+    assert server_app.create_app().title == "NyaProxy"

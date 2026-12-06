@@ -13,7 +13,7 @@ import pytest
 from nya.common.exceptions import ConfigurationError
 from nya.core.control import TrafficManager
 from nya.services.limit import RateLimiter
-from tests.unit.core_helpers import CoreConfig
+from tests.unit.core_helpers import CoreConfig, acquire
 
 
 def test_list_limit_exposes_widest_window_as_summary():
@@ -94,11 +94,11 @@ def test_release_refunds_every_window():
 def test_traffic_manager_uses_multi_window_key_limits():
     config = CoreConfig()
     config.key_rate_limits = ["100/m", "1/d"]
-    control = TrafficManager(config)
+    control = TrafficManager()
 
-    first, _ = control.try_acquire_key("mock")
-    second, _ = control.try_acquire_key("mock")
-    third, wait = control.try_acquire_key("mock")
+    first, _ = acquire(control, config)
+    second, _ = acquire(control, config)
+    third, wait = acquire(control, config)
 
     assert first is not None
     assert second is not None

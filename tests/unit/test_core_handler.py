@@ -74,7 +74,7 @@ def test_handler_unknown_paths_resolve_to_no_api(path):
     handler = RequestHandler(CoreConfig())
     request = make_request(path)
     handler.prepare_request(request)
-    assert request.api_name is None
+    assert request.api_name == ""
 
 
 def test_handler_blacklist_mode_and_rate_limit_path_matching():

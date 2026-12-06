@@ -4,6 +4,8 @@
 
 [English](README.md) | [简体中文](README_zh.md) | [日本語](README_ja.md)
 
+> 本译文由社区维护，可能滞后于[英文版](README.md)；如有出入，以英文版为准。
+
 <div align="center">
   <img src="https://raw.githubusercontent.com/Nya-Foundation/NyaProxy/main/assets/brand/banner-1280x640.png" alt="NyaProxy Banner" width="800" />
 

@@ -32,7 +32,7 @@ lint:  ## Check Python lint rules and formatting without modifying files
 	$(PYTHON) -m ruff check .
 	$(PYTHON) -m ruff format --check .
 
-typecheck:  ## Run mypy on the type-clean module set (see pyproject [tool.mypy])
+typecheck:  ## Run mypy on the nya package
 	$(PYTHON) -m mypy
 
 format:  ## Auto-fix and format Python code with Ruff

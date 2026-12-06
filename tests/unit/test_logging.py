@@ -1,7 +1,7 @@
 """
 One log format for the whole process.
 
-Everything — NyaProxy, Uvicorn, Starlette, watchfiles — logs through the
+Everything — NyaProxy, Uvicorn, Starlette — logs through the
 standard library, so a single root handler covers all of it. These tests pin
 the parts that are easy to regress: the shared format, the configured level
 actually winning, and third-party loggers not smuggling in their own.

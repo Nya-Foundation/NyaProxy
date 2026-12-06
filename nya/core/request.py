@@ -1,21 +1,21 @@
 """
-Simplified request executor focused on HTTP execution only.
+Sends prepared requests upstream and turns the result into a client response.
 """
 
 import logging
 import time
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING, Optional
 
 import httpx
-from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.responses import Response
 
 from ..common.constants import HOP_BY_HOP_HEADERS
 from ..utils.formatting import format_elapsed_time, json_safe_dumps
 from ..utils.redaction import redact_sensitive_data
 from .streaming import (
+    UpstreamStreamingResponse,
     apply_response_headers,
     detect_streaming_content,
-    handle_streaming_response,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,158 +27,100 @@ if TYPE_CHECKING:
 
 
 class RequestExecutor:
-    """
-    Simple request executor that does one thing well: execute HTTP requests.
-
-    All retry logic is moved to the queue system. This class focuses
-    purely on making HTTP calls and returning responses.
-    """
+    """Makes exactly one upstream call per ``execute``; retries live in the queue."""
 
     def __init__(
         self,
         config: "ConfigManager",
         metrics_collector: Optional["MetricsCollector"] = None,
     ):
-        """
-        Initialize the simple request executor.
-        """
         self.config = config
         self.client = self._create_client()
         self.metrics_collector = metrics_collector
-        self._close_callbacks = []
 
     def _create_client(self) -> httpx.AsyncClient:
-        """
-        Create HTTP client with optimized settings.
-        """
         server = self.config.settings.server
         proxy_timeout = server.timeouts.request_timeout_seconds
-        timeout = self._get_timeout(proxy_timeout)
 
-        client_kwargs = {
-            "follow_redirects": True,
-            "timeout": timeout,
-            "limits": httpx.Limits(
+        proxy = server.proxy.address if server.proxy.enabled else None
+        return httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=self._get_timeout(proxy_timeout),
+            limits=httpx.Limits(
                 max_connections=2000,
                 max_keepalive_connections=500,
                 keepalive_expiry=min(120.0, proxy_timeout),
             ),
-        }
+            proxy=proxy or None,
+        )
 
-        if server.proxy.enabled and server.proxy.address:
-            client_kwargs["proxy"] = server.proxy.address
-
-        return httpx.AsyncClient(**client_kwargs)
-
-    async def execute(
-        self, request: "ProxyRequest"
-    ) -> Union[Response, JSONResponse, StreamingResponse]:
+    async def execute(self, request: "ProxyRequest") -> Response:
         """
-        Execute a single HTTP request.
+        Send the request upstream and return the response for the client.
 
-        Any retries are handled by the queue system.
+        A streamed body is returned as an ``UpstreamStreamingResponse`` whose
+        upstream connection stays open until the body has been relayed.
         """
-        actual_start_time = time.time()
-        api_name = request.api_name
+        started_at = time.time()
+        api_name, api_key, path = request.api_name, request.api_key, request.trail_path
+        metrics = self.metrics_collector
 
-        track = bool(self.metrics_collector)
+        def record(status_code: int) -> None:
+            if metrics:
+                metrics.record_response(
+                    api_name, api_key, status_code, time.time() - started_at, path
+                )
 
-        if track:
-            self.metrics_collector.record_request(
-                api_name, request.api_key, request.trail_path
-            )
+        if metrics:
+            metrics.record_request(api_name, api_key, path)
 
         logger.debug(f"[Request] Method: {request.method.upper()}, URL: {request.url}")
 
-        # Execute HTTP request. If it fails before producing a response, still
-        # record an outcome (status 0) so the active-request gauge is balanced
-        # and the failure is counted — otherwise active leaks upward forever.
+        # Status 0 records a failure that produced no HTTP response, which
+        # also keeps the active-request gauge balanced.
         try:
-            timeout = self._get_timeout(
-                request.settings.timeouts.request_timeout_seconds
-            )
-            response = await self.execute_request(request, timeout)
+            upstream = await self._send(request)
         except Exception:
-            if track:
-                self.metrics_collector.record_response(
-                    api_name,
-                    request.api_key,
-                    0,
-                    time.time() - actual_start_time,
-                    request.trail_path,
-                )
+            record(0)
             raise
 
-        # Log request/response details on error response
-        if response.status_code >= 400:
+        if upstream.status_code >= 400:
             logger.debug(f"[Request] Content: {json_safe_dumps(request.content)}")
-
         logger.debug(
             f"[Request] Headers: {json_safe_dumps(redact_sensitive_data(request.headers))}"
         )
         logger.debug(
-            f"[Response] Headers: {json_safe_dumps(redact_sensitive_data(response.headers))}"
+            f"[Response] Headers: {json_safe_dumps(redact_sensitive_data(upstream.headers))}"
         )
-
         logger.debug(
-            f"[Response] URL: {request.url}, Status: {response.status_code} "
-            f"({format_elapsed_time(time.time() - actual_start_time)})"
+            f"[Response] URL: {request.url}, Status: {upstream.status_code} "
+            f"({format_elapsed_time(time.time() - started_at)})"
         )
 
-        if detect_streaming_content(response.headers):
-            streaming = await handle_streaming_response(response)
-            if track:
-                streaming._nya_add_finalizer(
-                    lambda: self.metrics_collector.record_response(
-                        api_name,
-                        request.api_key,
-                        response.status_code,
-                        time.time() - actual_start_time,
-                        request.trail_path,
-                    )
-                )
+        if detect_streaming_content(upstream.headers):
+            streaming = UpstreamStreamingResponse(upstream)
+            streaming.on_close(lambda: record(upstream.status_code))
             return streaming
 
         try:
-            result = await self.handle_normal_response(response)
+            response = await self._buffer(upstream)
         except Exception:
-            if track:
-                self.metrics_collector.record_response(
-                    api_name,
-                    request.api_key,
-                    0,
-                    time.time() - actual_start_time,
-                    request.trail_path,
-                )
+            record(0)
             raise
+        record(upstream.status_code)
+        return response
 
-        if track:
-            self.metrics_collector.record_response(
-                api_name,
-                request.api_key,
-                response.status_code,
-                time.time() - actual_start_time,
-                request.trail_path,
-            )
-        return result
-
-    async def execute_request(
-        self, request: "ProxyRequest", timeout: httpx.Timeout
-    ) -> httpx.Response:
-        """
-        Execute the actual HTTP request.
-        """
-        stream = self.client.stream(
+    async def _send(self, request: "ProxyRequest") -> httpx.Response:
+        """Open the upstream response without reading its body."""
+        timeout = self._get_timeout(request.settings.timeouts.request_timeout_seconds)
+        upstream_request = self.client.build_request(
             method=request.method,
             url=request.url,
             headers=self._prepare_request_headers(request.headers),
             content=request.content,
             timeout=timeout,
         )
-
-        response = await stream.__aenter__()
-        response._stream_ctx = stream
-        return response
+        return await self.client.send(upstream_request, stream=True)
 
     @staticmethod
     def _get_timeout(timeout: float) -> httpx.Timeout:
@@ -189,57 +131,28 @@ class RequestExecutor:
             pool=10.0,
         )
 
-    async def handle_normal_response(
-        self,
-        response: httpx.Response,
-    ) -> Union[Response, JSONResponse]:
-        """
-        Create the response to send back to client.
-        """
+    @staticmethod
+    async def _buffer(upstream: httpx.Response) -> Response:
+        """Read the whole upstream body, undecoded, into a client response."""
         try:
-            content_type = response.headers.get("content-type", "")
+            content_type = upstream.headers.get("content-type", "")
             media_type = (
                 content_type.split(";")[0].strip().lower()
                 if content_type
                 else "application/json"
             )
-
-            logger.debug(
-                f"Handling normal response: {response.status_code} {media_type}"
-            )
-
-            # Read raw bytes without any decoding/processing
-            chunks = []
-            async for chunk in response.aiter_raw():
-                chunks.append(chunk)
-
-            proxy_response = Response(
-                content=b"".join(chunks),
-                status_code=response.status_code,
-                media_type=media_type,
-            )
-            apply_response_headers(proxy_response, response.headers, streaming=False)
-            return proxy_response
-
+            body = b"".join([chunk async for chunk in upstream.aiter_raw()])
         finally:
-            # Properly close the stream context if it exists
-            if hasattr(response, "_stream_ctx") and response._stream_ctx:
-                await response._stream_ctx.__aexit__(None, None, None)
-                response._stream_ctx = None
+            await upstream.aclose()
 
-    async def close(self):
-        """
-        Close the HTTP client.
-        """
-        callbacks, self._close_callbacks = getattr(self, "_close_callbacks", []), []
-        for callback in callbacks:
-            await callback()
-        if self.client:
-            await self.client.aclose()
+        response = Response(
+            content=body, status_code=upstream.status_code, media_type=media_type
+        )
+        apply_response_headers(response, upstream.headers, streaming=False)
+        return response
 
-    def add_close_callback(self, callback) -> None:
-        """Register async cleanup that must run before the client closes."""
-        self._close_callbacks.append(callback)
+    async def close(self) -> None:
+        await self.client.aclose()
 
     @staticmethod
     def _prepare_request_headers(headers: httpx.Headers):

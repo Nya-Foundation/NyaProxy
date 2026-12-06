@@ -26,8 +26,6 @@ dependencies = [
     "fastapi>=0.139.0",
     "uvicorn>=0.51.0",
     "httpx[socks]>=0.28.0",
-    # Not imported directly: uvicorn's file-watch backend for config hot-reload
-    "watchfiles>=1.0.0",
     "jmespath>=1.1.0",
     "pydantic>=2.7",
     "orjson>=3.11,<4",
@@ -62,21 +60,8 @@ line-ending = "auto"
 [tool.mypy]
 python_version = "3.11"
 ignore_missing_imports = true
-# Legacy modules are still type-dirty; analyse them when imported but do
-# not report their errors. Remove this once `files` covers all of `nya`.
-follow_imports = "silent"
-# Ratchet: mypy currently checks only the modules known to be type-clean.
-# As legacy modules are fixed (run `mypy nya/` to see the backlog), add
-# them here until the whole `nya` package is covered.
-files = [
-    "nya/server/auth.py",
-    "nya/services/limit.py",
-    "nya/services/lb.py",
-    "nya/utils/formatting.py",
-    "nya/utils/redaction.py",
-    "nya/utils/substitution.py",
-    "nya/dashboard",
-]
+plugins = ["pydantic.mypy"]
+files = ["nya"]
 
 [tool.coverage.run]
 source = ["nya"]

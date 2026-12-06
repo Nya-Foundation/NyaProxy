@@ -2,7 +2,7 @@
 One logging configuration for the whole process.
 
 Everything logs through the standard library — NyaProxy, Uvicorn, Starlette,
-watchfiles, httpx, and nacho — so a single root handler gives every line the
+httpx, and nacho — so a single root handler gives every line the
 same shape without any bridging between logging frameworks.
 
 The format deliberately stops at the logger name:
@@ -47,22 +47,10 @@ _MANAGED_LOGGERS = (
     "uvicorn.asgi",
     "fastapi",
     "starlette",
-    "watchfiles",
-    "watchfiles.main",
     "httpx",
     "httpcore",
     "nacho",
 )
-
-#: Loggers pinned above their default level. watchfiles reports every raw
-#: filesystem event at INFO ("1 change detected"), and Uvicorn's reloader
-#: watches the working directory — which is where the log file usually lives.
-#: Left at INFO, writing a log line produces an event, which logs a line: a
-#: feedback loop that fills the log and the disk with nothing.
-_QUIET_LOGGERS = {
-    "watchfiles": logging.WARNING,
-    "watchfiles.main": logging.WARNING,
-}
 
 
 class Formatter(logging.Formatter):
@@ -143,4 +131,4 @@ def _reset_managed_loggers() -> None:
         for handler in std_logger.handlers[:]:
             std_logger.removeHandler(handler)
         std_logger.propagate = True
-        std_logger.setLevel(_QUIET_LOGGERS.get(name, logging.NOTSET))
+        std_logger.setLevel(logging.NOTSET)

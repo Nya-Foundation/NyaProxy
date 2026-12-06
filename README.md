@@ -74,7 +74,7 @@ Then open:
 nyaproxy --config config.yaml
 ```
 
-Config changes made through the `/config` UI (or to the file, once you re-save through the UI) trigger an automatic restart so they take effect immediately. Pass `--no-reload` to disable the file-watch supervisor for production setups where restarts should be explicit.
+Changes saved in the `/config` UI apply immediately, without a restart: new requests use the new settings and requests already in flight finish under the old ones. After editing the file by hand, send `SIGHUP` to re-read it (`kill -HUP <pid>`, or `docker kill -s HUP <container>`). An invalid change is rejected and logged, and the running settings stay in place.
 
 ### Install From Source
 
@@ -102,7 +102,7 @@ Mount the **directory**, not `config.yaml` itself. Saving from the `/config` UI 
 
 `--user` runs the container as you, since the image runs as uid 100 and could not otherwise write a directory you own. Docker Desktop on macOS and Windows maps ownership for you, so you can drop that flag there.
 
-The directory holds `config.yaml` and `.nya_state.json`, which carries rate-limit windows and key cool-downs across restarts so a config change does not reset your quotas. Edit configuration on the host or through the `/config` UI; either way NyaProxy restarts itself to apply it. Do not publish the port until `server.api_key` is set.
+The directory holds `config.yaml` and `.nya_state.json`, which carries rate-limit windows and key cool-downs across restarts so an upgrade or redeploy does not reset your quotas. NyaProxy refuses to start on a non-loopback host until `server.api_key` is set; pass `--allow-unauthenticated` only if something in front of it already authenticates callers.
 
 ### CLI Reference
 
@@ -110,7 +110,7 @@ The directory holds `config.yaml` and `.nya_state.json`, which carries rate-limi
 | --- | --- |
 | `--config`, `-c` | Path to the configuration file |
 | `--host`, `-H` / `--port`, `-p` | Bind address and port (defaults: `127.0.0.1` / `8080`; environment: `SERVER_HOST` / `SERVER_PORT`) |
-| `--no-reload` | Disable the config file-watch supervisor; config changes then require a manual restart |
+| `--allow-unauthenticated` | Start on a non-loopback host even though `server.api_key` is not set |
 | `--check-config` | Validate schema and cross-field configuration, then exit |
 | `--remote-url`, `-r` / `--remote-api-key`, `-k` / `--remote-app-name`, `-a` | Pull configuration from a remote config server instead of a local file (disables the local `/config` UI) |
 | `--version` | Print the version and exit |
@@ -343,12 +343,17 @@ See [Request Body Substitution](docs/request_body_substitution.md) for the full 
 ## Operations
 
 - **Logging** — configured under `server.logging`; `enabled: false` disables both console and file sinks. The log file rotates at 10 MB with the last 5 files retained. `debug` logs request/response metadata (with secrets redacted).
-- **Config reload** — a config change triggers a full process restart via the file-watch supervisor. In-flight requests are dropped and in-memory state (queues, rate-limit windows, metrics) resets. Use `--no-reload` if you'd rather restart explicitly.
+- **Config reload** — changes apply in-process; nothing in flight is dropped. `server.cors`, `server.proxy`, `server.timeouts`, and `server.dashboard` are read once at startup, so changing them logs a reminder to restart.
+- **Restarts** — rate-limit windows and key cool-downs are written to `.nya_state.json` next to the config file on shutdown and restored on start. Queued requests and metrics are not kept.
 - **State** — all rate limiting, queueing, and metrics state is in-memory and per-process. Run a single instance per credential pool; running replicas would give each its own independent limits.
+
+## Scope
+
+NyaProxy is a transparent, protocol-agnostic key-pool proxy: it forwards requests unchanged apart from credentials and the body rules you configure, and it queues requests for a free key instead of passing rate-limit errors through. It is deliberately not an LLM gateway. Token accounting, model routing, provider format translation, and multi-instance clustering are out of scope.
 
 ## Security Notes
 
-- **If `server.api_key` is not set, authentication is disabled entirely** — every endpoint (including the config UI) is open to anyone who can reach the port. The default bind is loopback; always set a key before selecting a public bind with `--host` or `SERVER_HOST`.
+- **If `server.api_key` is not set, authentication is disabled entirely** — every endpoint (including the config UI) is open to anyone who can reach the port. The default bind is loopback, and NyaProxy refuses to start on any other host without a key unless you pass `--allow-unauthenticated`.
 - `server.trusted_proxies` controls which proxy IPs or CIDR networks may supply client-IP forwarding headers. Leave it empty unless NyaProxy is behind a proxy you control.
 - The first key in `server.api_key` is the master key, required for the dashboard and configuration UI. Additional keys can be handed to applications for proxy traffic only.
 - Do not share upstream provider credentials with clients — keep them in the NyaProxy config or your deployment's secret manager.

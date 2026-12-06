@@ -50,7 +50,7 @@ This is the fastest way to get started:
 ```bash
 docker run -d -p 8080:8080 \
   -v "${PWD}/config.yaml:/app/config.yaml:ro" \
-  k3scat/nya-proxy:latest --config config.yaml --host 0.0.0.0 --no-reload
+  k3scat/nya-proxy:latest --config config.yaml --host 0.0.0.0
 ```
 
 3. Open `http://localhost:8080` in your web browser
@@ -77,7 +77,7 @@ services:
       - "8080:8080"
     volumes:
       - ./config.yaml:/app/config.yaml:ro
-    command: ["--config", "config.yaml", "--host", "0.0.0.0", "--no-reload"]
+    command: ["--config", "config.yaml", "--host", "0.0.0.0"]
 
 ```
 
@@ -98,7 +98,7 @@ Now let's configure NyaProxy to work with your OpenAI API key:
 
 ### 1. Create the Configuration File
 
-Copy a provider example to `config.yaml` before starting the container. The file is intentionally mounted read-only; edit it on the host and restart the container after changes.
+Copy a provider example to `config.yaml` before starting the container. The file is intentionally mounted read-only; edit it on the host, then apply the change with `docker kill -s HUP <container>` (no restart needed). The container will not start until `server.api_key` is set.
 
 ### 2. Configure OpenAI API
 

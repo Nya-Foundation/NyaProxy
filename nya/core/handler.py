@@ -30,13 +30,13 @@ class RequestHandler:
         """
         Route the request and pin the API settings it will be processed under.
 
-        Leaves ``request.api_name`` as None when no configured API matches.
+        Leaves ``request.api_name`` empty when no configured API matches.
         """
         settings = self.config.settings
         api_name, trail_path = self.parse_request(request, settings)
-        request.api_name = api_name
         if not api_name:
             return
+        request.api_name = api_name
 
         api = settings.apis[api_name]
         request.settings = api
@@ -69,20 +69,22 @@ class RequestHandler:
             request.priority = 2
 
     @staticmethod
-    def parse_request(
-        request: ProxyRequest, settings: "Settings"
-    ) -> Tuple[Optional[str], Optional[str]]:
-        """Resolve ``/api/<segment>/<rest>`` to ``(api_name, "/<rest>")``."""
+    def parse_request(request: ProxyRequest, settings: "Settings") -> Tuple[str, str]:
+        """
+        Resolve ``/api/<segment>/<rest>`` to ``(api_name, "/<rest>")``.
+
+        The API name is empty when the segment matches no configured API.
+        """
         path = request._url.path
         if not path or not path.startswith(API_PATH_PREFIX):
-            return None, None
+            return "", "/"
 
         segment, _, rest = path[len(API_PATH_PREFIX) :].partition("/")
         api_name = settings.routes.get(segment)
         if not api_name:
             if segment:
                 logger.warning(f"No API configuration found for endpoint: {segment}")
-            return None, None
+            return "", "/"
         return api_name, f"/{rest}"
 
     def validate_request_policy(
@@ -159,7 +161,7 @@ class RequestHandler:
             raise MissingAPIKeyError(request.api_name)
 
         var_values = {api.key_variable: request.api_key}
-        request.headers["host"] = urlparse(request.url).netloc
+        request.headers["host"] = str(urlparse(request.url).netloc)
 
         try:
             for var in HeaderUtils.extract_required_variables(api.headers):

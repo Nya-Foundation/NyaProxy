@@ -16,57 +16,42 @@ if TYPE_CHECKING:
 
 
 class ProxyRequest:
-    """
-    Structured representation of an API request for processing.
+    """One client request and the state it gathers on its way upstream."""
 
-    This class encapsulates all the data and metadata needed to handle
-    a request throughout the proxy processing pipeline.
-    """
+    # Pinned by RequestHandler.prepare_request for the life of the request,
+    # so a config reload cannot change them halfway through.
+    settings: "ApiSettings"
+    # Resolves to the client response; created when the request is queued.
+    future: asyncio.Future
 
     def __init__(
         self,
         method: str,
         _url: "URL",
-        headers: Optional[Headers],
-        content: Optional[bytes],
-        ip: str = None,
+        headers: Headers,
+        content: bytes,
+        ip: str = "",
     ):
-        self.method: str = method
+        self.method = method
+        self._url = _url
+        self.headers = headers
+        self.content = content
+        self.ip = ip
 
-        # Lower number = higher priority (1=retry, 2=priority, 3=normal)
-        self.priority: int = 3
+        # Lower number = higher priority (1=retry, 2=master key, 3=normal)
+        self.priority = 3
+        self.added_at = time.time()
+        self.attempts = 0
 
-        # original url from the proxy request
-        self._url: "URL" = _url
+        # Routing result; api_name stays empty when no configured API matches.
+        self.api_name = ""
+        self.trail_path = "/"
+        self.url = ""
+        self._rate_limited = False
 
-        # final url to be requested, will be set later
-        self.url: Optional[str] = None
-
-        self.headers: Headers = headers
-        self.content: Optional[bytes] = content
-
-        # Set by RequestHandler.prepare_request. The settings are pinned for
-        # the life of the request, so a config reload cannot change them
-        # halfway through.
-        self.api_name: Optional[str] = None
-        self.settings: "ApiSettings" = None  # type: ignore[assignment]
-        self.api_key: Optional[str] = None
-
-        # Path portion after the API prefix, set during preparation
-        self.trail_path: str = "/"
-
-        self.ip: str = ip
+        # Credential the client presented, and the upstream key selected.
         self.user: Optional[str] = None
-
-        # Number of attempts made for this request
-        self.attempts: int = 0
-        # Timestamp when added to queue
-        self.added_at: float = time.time()
-
-        # Whether to apply rate limiting for this request
-        self._rate_limited: bool = False
-
-        self.future: Optional[asyncio.Future] = None
+        self.api_key = ""
 
     @classmethod
     async def from_request(cls, request: "Request") -> "ProxyRequest":
@@ -79,7 +64,7 @@ class ProxyRequest:
             _url=request.url,
             headers=Headers(request.headers),
             content=await request.body(),
-            ip=request.client.host,
+            ip=request.client.host if request.client else "",
         )
 
     def __lt__(self, other: Self):

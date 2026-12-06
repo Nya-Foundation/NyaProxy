@@ -53,12 +53,28 @@ def test_cross_field_violations_are_reported(tmp_path):
         ConfigManager(config_path=path)
 
 
-def test_callback_fires_when_the_stored_configuration_changes(tmp_path):
-    calls = []
-    manager = ConfigManager(
-        config_path=write_config(tmp_path), callback=lambda **kw: calls.append(kw)
-    )
+def test_change_swaps_settings_and_notifies_subscribers(tmp_path):
+    manager = ConfigManager(config_path=write_config(tmp_path))
+    seen = []
+    manager.subscribe(lambda old, new: seen.append((old, new)))
 
     manager.client.set("default_settings.queue.max_size", 5)
 
-    assert len(calls) == 1
+    ((old, new),) = seen
+    assert (old.apis["mock"].queue.max_size, new.apis["mock"].queue.max_size) == (
+        200,
+        5,
+    )
+    assert manager.settings is new
+
+
+def test_reload_failure_keeps_the_current_settings(tmp_path):
+    path = write_config(tmp_path)
+    manager = ConfigManager(config_path=path)
+    before = manager.settings
+
+    with open(path, "w") as handle:
+        handle.write("apis: {}\n")
+    manager.reload()
+
+    assert manager.settings is before

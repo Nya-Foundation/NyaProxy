@@ -7,7 +7,7 @@ NyaProxy reads ``ConfigManager.settings`` and never touches Nacho directly.
 
 import logging
 import os
-from typing import Callable, Optional
+from typing import Callable, List, Optional
 
 from nacho import FileStorageBackend, Nacho, NachoOrchestrator, RemoteStorageBackend
 from nacho import ValidationError as SchemaValidationError
@@ -27,7 +27,6 @@ class ConfigManager:
         remote_url: Optional[str] = None,
         remote_api_key: Optional[str] = None,
         remote_app_name: Optional[str] = None,
-        callback: Optional[Callable] = None,
     ):
         """
         Args:
@@ -35,7 +34,6 @@ class ConfigManager:
             remote_url: Nacho server to load configuration from
             remote_api_key: Credential for the Nacho server
             remote_app_name: Application name on the Nacho server
-            callback: Called after the stored configuration changes
 
         Raises:
             ConfigurationError: The configuration is missing or invalid
@@ -66,24 +64,52 @@ class ConfigManager:
         except SchemaValidationError as e:
             raise ConfigurationError(e.errors) from e
 
-        self.settings = self._build_settings()
+        try:
+            self.settings = Settings.model_validate(self.client.get_all())
+        except ValidationError as e:
+            raise ConfigurationError(format_validation_error(e)) from e
 
-        if callback:
-            self.client.on_change("@global", priority=10)(callback)
+        self._listeners: List[Callable[[Settings, Settings], None]] = []
+        self.client.on_change("@global", priority=10)(self._on_change)
 
         self.orchestrator = self._init_orchestrator()
 
     def api(self, api_name: str) -> ApiSettings:
         return self.settings.apis[api_name]
 
-    def _build_settings(self) -> Settings:
+    def subscribe(self, listener: Callable[[Settings, Settings], None]) -> None:
+        """
+        Call ``listener(old, new)`` after each reload.
+
+        Listeners run on the thread that changed the configuration, which is
+        not necessarily the event loop's.
+        """
+        self._listeners.append(listener)
+
+    def reload(self) -> None:
+        """Re-read the configuration source, e.g. after the file was edited."""
         try:
-            return Settings.model_validate(self.client.get_all())
+            self.client.load()
+        except Exception as e:
+            logger.error(f"Configuration reload failed; keeping current settings: {e}")
+
+    def _on_change(self, **_) -> None:
+        """Swap in settings built from the changed configuration."""
+        try:
+            new = Settings.model_validate(self.client.get_all())
         except ValidationError as e:
-            errors = format_validation_error(e)
-            for error in errors:
-                logger.error(f"Configuration: {error}")
-            raise ConfigurationError(errors) from e
+            logger.error(
+                "Configuration change rejected; keeping current settings: "
+                + "; ".join(format_validation_error(e))
+            )
+            return
+
+        old, self.settings = self.settings, new
+        guard = getattr(self.orchestrator, "auth", None)
+        if guard is not None:
+            guard.api_key = new.server.master_key
+        for listener in self._listeners:
+            listener(old, new)
 
     def _init_orchestrator(self) -> Optional[NachoOrchestrator]:
         """The browser config editor, available only for a local file."""

@@ -32,14 +32,25 @@ class RateLimiter:
 
     def __init__(self, rate_limit: Optional[Union[str, List[str]]] = None):
         """
-        Initialize rate limiter.
-
         Args:
-            rate_limit: One rate limit string (e.g., "10/m", "1/5s") or a list
-                of them. Every window in the list is enforced independently,
-                which is what lets a single key carry both a per-minute and a
-                per-day quota.
+            rate_limit: One limit (e.g. "10/m", "1/5s") or a list of them. Every
+                window in a list is enforced independently, so one key can
+                carry both a per-minute and a per-day quota.
         """
+        self.request_timestamps: Deque[float] = deque()
+        self.last_accessed = time.time()
+
+        # Deadline for the concurrency lock, or None when unlocked. The lock
+        # expires so a missed release cannot cost the credential forever.
+        self._locked_until: Optional[float] = None
+        # Cool-down deadline (block_for); independent of the request windows
+        # so it also works on unlimited limiters.
+        self.blocked_until = 0.0
+
+        self.configure(rate_limit)
+
+    def configure(self, rate_limit: Optional[Union[str, List[str]]]) -> None:
+        """Apply a limit, keeping recorded requests, lock, and cool-down."""
         if isinstance(rate_limit, (list, tuple)):
             raw_limits: List[Optional[str]] = list(rate_limit) or [None]
         else:
@@ -47,14 +58,12 @@ class RateLimiter:
 
         parsed = [self._parse_rate_limit(item) for item in raw_limits]
 
-        # Only windows with a positive quota and a positive length actually
-        # limit. "0" and zero-length windows contribute nothing.
+        # "0" and zero-length windows do not limit anything.
         self.windows: List[Tuple[int, int]] = [
             (limit, seconds) for limit, seconds in parsed if limit > 0 and seconds > 0
         ]
 
         if len(parsed) == 1:
-            # Preserve the historical single-window attributes exactly.
             self.requests_limit, self.window_seconds = parsed[0]
         else:
             # Summary used for pruning and state filtering: the widest window.
@@ -62,17 +71,8 @@ class RateLimiter:
                 self.windows, key=lambda item: item[1], default=(0, 0)
             )
 
+        self.configured = rate_limit
         self.rate_limit = self._format_rate_limit(rate_limit)
-        self.request_timestamps: Deque[float] = deque()
-        self.last_accessed = time.time()
-
-        # Deadline for the concurrency lock, or None when unlocked. A lock
-        # that could not expire took a credential out of rotation for the
-        # lifetime of the process whenever a release was missed.
-        self._locked_until: Optional[float] = None
-        # Explicit cool-down deadline (block_for), independent of the
-        # request-window limit so it also works on unlimited limiters.
-        self.blocked_until = 0.0
 
     def __repr__(self):
         return f"<RateLimiter rate_limit={self.rate_limit}>"
