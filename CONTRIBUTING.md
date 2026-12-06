@@ -4,6 +4,7 @@ Thank you for your interest in contributing to NyaProxy! This document outlines 
 
 ## Table of Contents
 - [Code of Conduct](#code-of-conduct)
+- [Scope](#scope)
 - [Development Workflow](#development-workflow)
 - [Branch Strategy](#branch-strategy)
 - [Setting Up Development Environment](#setting-up-development-environment)
@@ -18,29 +19,26 @@ Thank you for your interest in contributing to NyaProxy! This document outlines 
 
 We expect all contributors to treat each other with respect and maintain a positive, constructive environment. Please be considerate of differing viewpoints and experiences, and focus on what is best for the community and the project.
 
+## Scope
+
+NyaProxy is a transparent, protocol-agnostic key-pool proxy, and it is being
+kept small. Bug fixes, security fixes, and documentation are welcome. Open an
+issue before starting on a new feature: LLM-gateway features such as token
+accounting, model routing, and format translation are out of scope.
+
 ## Development Workflow
 
-NyaProxy follows a structured development workflow with three main branches:
-
-```
-Feature Branch → dev → staging → main (production)
-```
-
-1. **dev**: Active development branch. All new features and fixes are integrated here first.
-2. **staging**: Pre-production testing branch. Changes from dev are promoted here for integration testing.
-3. **main**: Production branch. Only thoroughly tested code from staging reaches this branch.
-
-This graduated deployment approach ensures stability in production while allowing active development to continue.
+`main` is the only long-lived branch. Branch from it, open a pull request
+against it, and a merge to `main` is a release.
 
 ## Branch Strategy
 
-- **Always create feature branches from `dev`**
-- Use descriptive branch names with the following convention:
+- Use a descriptive branch name:
   - `feature/short-description` for new features
   - `fix/issue-description` for bug fixes
   - `docs/update-description` for documentation changes
   - `refactor/component-name` for code refactoring
-- Keep branches focused on a single feature or fix
+- Keep a branch to a single feature or fix
 
 ## Setting Up Development Environment
 
@@ -76,12 +74,12 @@ then run `make schema` to regenerate `nya/schema.json`. Read it in code as
 
 ## Pull Request Process
 
-1. Create a branch from `dev` for your changes
+1. Create a branch from `main` for your changes
 2. Make your changes following our code style guidelines
 3. Add tests for new features or bug fixes
 4. Ensure all tests pass locally
 5. Push your branch to your fork
-6. Open a pull request to the `dev` branch of the main repository
+6. Open a pull request to the `main` branch of the main repository
 7. Ensure the PR description clearly describes the changes and their purpose
 8. Ensure the PR passes all CI checks
 9. Address any feedback from reviewers
@@ -200,10 +198,8 @@ Feature requests are welcome! Please include:
 
 Our release process is fully automated using semantic-release:
 
-1. Changes integrated into `dev` are tested by our CI pipeline
-2. When ready, changes are promoted to `staging` for further testing
-3. Finally, changes are merged to `main` for production release
-4. When code reaches `main`, our CI/CD pipeline:
+1. Every pull request is tested by CI
+2. When a pull request is merged to `main`, the CI/CD pipeline:
    - Runs tests and security scans
    - Calculates the next version based on commit messages
    - Creates a GitHub release with changelog
