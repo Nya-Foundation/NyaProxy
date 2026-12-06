@@ -10,7 +10,6 @@ import httpx
 from starlette.responses import Response
 
 from ..common.constants import HOP_BY_HOP_HEADERS
-from ..utils.formatting import format_elapsed_time, json_safe_dumps
 from ..utils.redaction import redact_sensitive_data
 from .streaming import (
     UpstreamStreamingResponse,
@@ -72,9 +71,7 @@ class RequestExecutor:
                 )
 
         if metrics:
-            metrics.record_request(api_name, api_key, path)
-
-        logger.debug(f"[Request] Method: {request.method.upper()}, URL: {request.url}")
+            metrics.record_request(api_name, api_key)
 
         # Status 0 records a failure that produced no HTTP response, which
         # also keeps the active-request gauge balanced.
@@ -84,18 +81,17 @@ class RequestExecutor:
             record(0)
             raise
 
-        if upstream.status_code >= 400:
-            logger.debug(f"[Request] Content: {json_safe_dumps(request.content)}")
-        logger.debug(
-            f"[Request] Headers: {json_safe_dumps(redact_sensitive_data(request.headers))}"
-        )
-        logger.debug(
-            f"[Response] Headers: {json_safe_dumps(redact_sensitive_data(upstream.headers))}"
-        )
-        logger.debug(
-            f"[Response] URL: {request.url}, Status: {upstream.status_code} "
-            f"({format_elapsed_time(time.time() - started_at)})"
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                f"[Upstream] {request.method.upper()} {request.url} -> "
+                f"{upstream.status_code} in {time.time() - started_at:.3f}s"
+            )
+            logger.debug(f"[Request] Headers: {redact_sensitive_data(request.headers)}")
+            logger.debug(
+                f"[Response] Headers: {redact_sensitive_data(upstream.headers)}"
+            )
+            if upstream.status_code >= 400:
+                logger.debug(f"[Request] Content: {request.content!r}")
 
         if detect_streaming_content(upstream.headers):
             streaming = UpstreamStreamingResponse(upstream)

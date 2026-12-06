@@ -31,7 +31,7 @@ from ..common.models import ProxyRequest
 from ..config.manager import ConfigManager
 from ..config.settings import Settings
 from ..core.proxy import NyaProxyCore
-from ..dashboard.api import DashboardAPI
+from ..dashboard import create_dashboard_app
 from ..services.metrics import PROMETHEUS_CONTENT_TYPE, MetricsCollector
 from ..services.state import load_state, resolve_state_path, save_state
 from .auth import SESSION_TTL_SECONDS, AuthManager, AuthMiddleware
@@ -79,7 +79,6 @@ class NyaProxyApp:
         self.core = NyaProxyCore(
             config=self.config, metrics_collector=self.metrics_collector
         )
-        self.dashboard: DashboardAPI | None = None
 
         self.app = self._create_main_app()
 
@@ -239,12 +238,10 @@ class NyaProxyApp:
             logger.info("Dashboard disabled in configuration")
             return
 
-        self.dashboard = DashboardAPI(enable_control=True)
-        self.dashboard.set_metrics_collector(self.metrics_collector)
-        self.dashboard.set_request_queue(self.core.request_queue)
-        self.dashboard.set_config_manager(self.config)
-
-        app.mount("/dashboard", self.dashboard.app, name="dashboard_app")
+        dashboard = create_dashboard_app(
+            self.metrics_collector, self.core.request_queue
+        )
+        app.mount("/dashboard", dashboard, name="dashboard_app")
         logger.info(f"Dashboard at http://{self.host}:{self.port}/dashboard")
 
     # ---------------------------------------------------------------- reload

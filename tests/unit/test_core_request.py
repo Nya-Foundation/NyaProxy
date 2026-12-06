@@ -30,7 +30,7 @@ class Metrics:
     def __init__(self):
         self.requests, self.statuses = 0, []
 
-    def record_request(self, api_name, api_key, path):
+    def record_request(self, api_name, api_key):
         self.requests += 1
 
     def record_response(self, api_name, api_key, status_code, elapsed, path):

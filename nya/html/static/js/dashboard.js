@@ -1167,12 +1167,10 @@ function toggleApi(name) {
 
 /* --- Band F: queue strip ------------------------------------------------------ */
 
-function queueChipHtml(name, size, waiting, controlEnabled) {
+function queueChipHtml(name, size, waiting) {
   const armed = state.confirm === "queue:" + name;
-  let controls = "";
-  if (controlEnabled) {
-    controls = armed
-      ? `<button type="button" class="chip-clear confirming" data-queue="${escapeHtml(
+  const controls = armed
+    ? `<button type="button" class="chip-clear confirming" data-queue="${escapeHtml(
           name
         )}"
            data-focus-key="qclear:${escapeHtml(name)}"
@@ -1182,12 +1180,11 @@ function queueChipHtml(name, size, waiting, controlEnabled) {
          )}"
            data-focus-key="qcancel:${escapeHtml(name)}"
            aria-label="Cancel clear ${escapeHtml(name)} queue">Cancel</button>`
-      : `<button type="button" class="chip-clear" data-queue="${escapeHtml(
+    : `<button type="button" class="chip-clear" data-queue="${escapeHtml(
           name
         )}"
            data-focus-key="qclear:${escapeHtml(name)}"
            aria-label="Clear ${escapeHtml(name)} queue">clear</button>`;
-  }
   const title = `${fmt.int(size)} queued, ${fmt.int(
     waiting
   )} claimed by a worker and waiting for a key`;
@@ -1246,10 +1243,9 @@ function renderQueues() {
 
   const active = names.filter((n) => q[n] > 0 || w[n] > 0);
   const idle = names.filter((n) => !(q[n] > 0 || w[n] > 0));
-  const controlEnabled = document.body.dataset.control === "flex";
 
   let html = active
-    .map((n) => queueChipHtml(n, q[n] || 0, w[n] || 0, controlEnabled))
+    .map((n) => queueChipHtml(n, q[n] || 0, w[n] || 0))
     .join("");
   if (idle.length) {
     const label =

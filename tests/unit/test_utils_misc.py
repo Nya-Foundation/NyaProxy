@@ -1,7 +1,6 @@
 import pytest
 from httpx import Headers
 
-from nya.utils.formatting import format_elapsed_time, json_safe_dumps
 from nya.utils.header import HeaderUtils
 from nya.utils.redaction import mask_secret, redact_sensitive_data
 from tests.unit.core_helpers import make_request
@@ -68,17 +67,6 @@ def test_proxy_request_ordering_and_helpers():
     second.added_at = first.added_at - 10
 
     assert first < second
-    assert (
-        json_safe_dumps({"payload": b'{"ok":true}'}, indent=None)
-        == '{"payload": {"ok": true}}'
-    )
-    assert json_safe_dumps({"payload": b"\xff"}, indent=None).startswith("{")
-    assert json_safe_dumps(object()).startswith("<object object")
-    assert format_elapsed_time(0.000001).endswith("μs")
-    assert format_elapsed_time(0.2) == "200ms"
-    assert format_elapsed_time(2) == "2.00s"
-    assert format_elapsed_time(61) == "1m 1.0s"
-    assert format_elapsed_time(3660) == "1h 1m"
     assert mask_secret(None) == "unknown_secret"
     assert mask_secret("short") == "*****"
     assert redact_sensitive_data([{"token": "123456789"}]) == [{"token": "1234...6789"}]
