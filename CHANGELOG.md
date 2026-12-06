@@ -1,6 +1,281 @@
 # CHANGELOG
 
 
+## v0.9.0 (2026-12-06)
+
+### Bug Fixes
+
+- Free the key when the client leaves before the response
+  ([`a55cb11`](https://github.com/Nya-Foundation/NyaProxy/commit/a55cb11f155d6de28afb0c3f2282101befc6220e))
+
+A client that hung up while the upstream was still working kept its key, its worker and the upstream
+  call until the upstream answered or timed out. The proxy now watches for the disconnect, cancels
+  the upstream attempt and releases the key at once.
+
+- Keep key cool-downs when the API name contains _ip_ or _user_
+  ([`d9960b5`](https://github.com/Nya-Foundation/NyaProxy/commit/d9960b5b163517a785409c2e701f5c92c40eb708))
+
+Limiters were named by string and idle pruning matched the substrings _ip_ and _user_, so the key
+  limiters of an API such as team_user_openai were pruned after 60s idle, releasing quarantined keys
+  early. Limiters are now keyed by (api, scope, identity). The persisted state names are unchanged.
+
+- Pass a malformed JSON body upstream instead of answering 500
+  ([`b911a9d`](https://github.com/Nya-Foundation/NyaProxy/commit/b911a9dd880e0b71378c25eb47db0b9ebbab415d))
+
+With body substitution enabled, a request declared as JSON but not parseable raised inside the
+  proxy. It now goes upstream untouched, so the client gets the upstream's own validation error.
+
+- Return the upstream's last response when retries run out
+  ([`83dad50`](https://github.com/Nya-Foundation/NyaProxy/commit/83dad50ab5c93055fab5e7df1745664ec124a397))
+
+Exhausted retries used to discard the upstream's answer and reply with a synthetic 429 "Reached
+  maximum retries", whatever the upstream had said. A client saw a rate-limit error for an upstream
+  500 and lost the error body. The final attempt's response is now relayed as it is.
+
+An overall request timeout is also no longer reported as a queue timeout.
+
+- **config**: Refuse saves the settings models reject, via Nacho's validator
+  ([`f8fda55`](https://github.com/Nya-Foundation/NyaProxy/commit/f8fda555c64c8c3d2e22d5bc3beb462bef25d8b2))
+
+Cross-field rules pass the JSON Schema, so the config UI used to report such a save as successful
+  and write it to disk, after which NyaProxy rejected it and kept running on the old settings with a
+  file that would not load on the next start. Nacho 1.1 runs the settings models as a validator, so
+  the save now fails in the editor with the reason.
+
+Requires nacho-python>=1.1.1,<2.
+
+- **security**: Keep credentials out of logs and exception text out of responses
+  ([`fa3cdee`](https://github.com/Nya-Foundation/NyaProxy/commit/fa3cdeea2a9c62bb989898ad332289383462e05a))
+
+- The key-blocking log line named the key by its first and last four characters; it now gives the
+  key's position in the configured list. - Dashboard routes returned str(exception) to the client.
+  They now return what failed and log the exception with its traceback.
+
+Both were flagged by CodeQL. Tests also close the files they open.
+
+- **security**: Never forward the dashboard session cookie upstream
+  ([`d71763f`](https://github.com/Nya-Foundation/NyaProxy/commit/d71763f0a27ed3af4cb85f3231327c1ddc79d173))
+
+A browser signed in to the dashboard sends its session cookie with every same-origin request,
+  including /api/ calls, and the proxy copied the Cookie header to the upstream. The session token
+  is as good as the master key, so it is now removed; other cookies still pass through.
+
+- **security**: Require a key for /info, /metrics and the OpenAPI pages
+  ([`12d7555`](https://github.com/Nya-Foundation/NyaProxy/commit/12d75552c9e2de561118a846238895e40c40ac7f))
+
+These routes skipped authentication even with server.api_key set. /metrics labels traffic with the
+  first and last four characters of every upstream key and /info lists upstream endpoints. Only /
+  and /health stay public. Prometheus scrapers now need a key in authorization.credentials.
+
+- **security**: Sign in with a session cookie instead of storing the master key
+  ([`bc09181`](https://github.com/Nya-Foundation/NyaProxy/commit/bc0918115147c223831a5055c402c47e9e8daf5b))
+
+The login page used to write the master key itself into a script-readable cookie and into
+  localStorage, so any script running on the dashboard or config UI origin could read it.
+
+- POST /login exchanges the master key for a random session token in an HttpOnly, SameSite=Strict
+  cookie. Sessions last two hours, live in memory, and are dropped when the master key changes. -
+  AuthMiddleware is now pure ASGI and also authenticates WebSocket handshakes. BaseHTTPMiddleware
+  never saw them, so the config editor's WebSocket, which streams the full configuration, relied on
+  Nacho's own key check and therefore on the key being in the browser. - The embedded Nacho editor
+  no longer has a key of its own; NyaProxy's middleware guards its HTTP routes and WebSocket.
+
+### Build System
+
+- Lock-driven image and CI, compose.yml, one config file for tooling
+  ([`d66b6a2`](https://github.com/Nya-Foundation/NyaProxy/commit/d66b6a26a70bbb8b74a2d75e104d9d6df1d5c58d))
+
+The image and CI both resolved dependencies afresh with pip, so neither used uv.lock and a release
+  could ship versions no test had seen. Both now install from the lock with uv. The image moves to
+  Python 3.14.
+
+CI gains a container job that builds the image, starts it the way the README describes, calls it,
+  checks that it refuses to start without a key, and scans it. Publishing reuses that job, so the
+  scan runs before anything is released instead of after the image has been pushed.
+
+Also: docker-compose.yml becomes compose.yml; pytest.ini and the Makefile fold into pyproject.toml
+  and CONTRIBUTING; the lint extra merges into dev; .dockerignore becomes an allow-list; .gitignore
+  drops a 180-line template; workflows stop naming the unused dev branch; Dependabot opens one
+  grouped pull request per ecosystem each month.
+
+- Refresh dependencies, pin the lint rule set, modernise type hints
+  ([`eb492f0`](https://github.com/Nya-Foundation/NyaProxy/commit/eb492f0efa0e99cdf6f4b99613362e3eb6d7a21c))
+
+- Lockfile on current releases. The suite also passes on Python 3.11 with the lowest declared
+  dependency versions. - ruff's rule set is now explicit, so a ruff release that changes its
+  defaults cannot change CI. Applying it replaces typing.Dict/Optional with the built-in forms.
+
+### Continuous Integration
+
+- Allow BSD-2-Clause and MPL-2.0 in dependency review
+  ([`b131237`](https://github.com/Nya-Foundation/NyaProxy/commit/b131237214a6b02a5c81fca7c54aa969c93dad24))
+
+certifi (MPL-2.0), orjson (MPL-2.0 with Apache-2.0 or MIT), prometheus-client and pygments
+  (BSD-2-Clause) are already dependencies on main; the allow-list rejected them as soon as a pull
+  request touched their versions.
+
+- Update GitHub Actions and harden the container image
+  ([`a40f40a`](https://github.com/Nya-Foundation/NyaProxy/commit/a40f40acee8a8cb4c67d2661e92b9447bac870a7))
+
+- Actions on current versions; every tag and input was checked against the action's own definition.
+  trivy-action is pinned to a release instead of @master. - The image now takes Alpine security
+  fixes at build time and no longer contains pip, whose vendored libraries image scanners report. -
+  Workflow triggers no longer name a staging branch, which does not exist.
+
+### Documentation
+
+- Describe a single-branch workflow and the project's scope
+  ([`d06f35e`](https://github.com/Nya-Foundation/NyaProxy/commit/d06f35ea155be8364dfafb3802d0ef7cede17eeb))
+
+- Point to /config/ui and drop comments about restart-based reload
+  ([`7801983`](https://github.com/Nya-Foundation/NyaProxy/commit/78019836b3c88339bc300b9c2b3be4df3e666bb8))
+
+The README sent readers to /config, which is the editor's JSON API; the browser UI is at /config/ui.
+
+Closes #132
+
+- Rewrite the documentation around three short guides
+  ([`052b189`](https://github.com/Nya-Foundation/NyaProxy/commit/052b189a0d689f3e060f7a11c36eb2b05488afd7))
+
+The README becomes a front page: what NyaProxy is, how to start it, one working configuration, and
+  where to read more. The reference material moves to docs/configuration.md, and the two overlapping
+  OpenAI walkthroughs are replaced by docs/deployment.md. The body substitution guide is rewritten
+  to describe what the operators actually do: a field holding null counts as absent, so
+  exists/notnull and nexists/isnull are pairs.
+
+Every setting, default, and status code in the guides was checked against the code, and every
+  configuration snippet validates against the models.
+
+The Chinese and Japanese READMEs are translations of the new front page. CONTRIBUTING is rewritten
+  for uv. The project status now says maintenance mode. CI checks that the image refuses to start
+  without a key by its message instead of by any failure.
+
+- **configs**: Cut the examples down to what differs from the defaults
+  ([`3095f1b`](https://github.com/Nya-Foundation/NyaProxy/commit/3095f1ba150b1eb167c2421259853f01a292f039))
+
+Each example repeated sixty lines of server and default settings that match the built-in defaults.
+  They now set only what a provider needs, which makes the parts that matter visible. The effective
+  settings are unchanged, except that OPTIONS requests are no longer retried and the placeholder
+  outbound proxy address (unused while the proxy is disabled) is gone.
+
+Fix the OpenRouter base URL in the list of compatible providers.
+
+### Features
+
+- Apply configuration changes in-process and lease upstream keys
+  ([`f0dcae5`](https://github.com/Nya-Foundation/NyaProxy/commit/f0dcae563672929d21a782cb25bb74bf9988bc44))
+
+Configuration reload - A change saved in the /config UI, pushed by a remote config server, or
+  re-read on SIGHUP now swaps in a new settings snapshot. Nothing restarts: in-flight requests and
+  streams finish under the settings they started with. - An invalid change is rejected and logged;
+  the running settings stay. - Removes the uvicorn reload supervisor, watch.txt, the reload
+  debounce, the watchfiles dependency, and DISABLE_HOT_RELOAD. --no-reload is accepted and ignored.
+  server.cors/proxy/timeouts/dashboard still need a restart, and a change to them logs a reminder.
+
+Key leases - TrafficManager.try_acquire returns a Lease that owns the limiters it touched, so
+  releasing never depends on the configuration still describing the API or key. Release is
+  idempotent. - Settings reach the traffic manager with each request instead of being looked up, and
+  worker pools resize to queue.max_workers on the fly. - UpstreamStreamingResponse replaces the
+  attributes patched onto httpx and Starlette objects, and closes the upstream when the client
+  disconnects before the body is iterated, which previously left the key held until its lock
+  expired.
+
+Startup - Refuses to start on a non-loopback host when server.api_key is unset;
+  --allow-unauthenticated overrides. - mypy now checks the whole package (was 14 files, 119 errors
+  elsewhere).
+
+- **rate-limit**: Support multiple windows per API key
+  ([`0690349`](https://github.com/Nya-Foundation/NyaProxy/commit/0690349d9beb77dd1ea5ab72a12902ec5bd1d7ac))
+
+A key could previously carry only one quota, so free-tier keys that are limited both per minute and
+  per day could not be modelled: picking the minute limit ignored the daily one and vice versa.
+
+Add `rate_limit.key_rate_limits` (a list, e.g. ["40/m", "1000/d"]) and enforce every window
+  independently. A key is exhausted as soon as any window runs out, and `time_until_reset` waits for
+  the slowest exhausted window so callers are not woken while a longer quota is still full.
+
+- limit.py: RateLimiter accepts a str or a list, keeps per-window counters, prunes and reports state
+  on the widest window - control.py: key limiters use the list getter, falling back to the
+  single-limit getter for older config objects - manager.py: get_api_key_rate_limits() with
+  key_rate_limit as a one-window shorthand - schema.json: validate the new list field - config.yaml:
+  document the option
+
+The single-window behaviour and its attributes are unchanged.
+
+### Refactoring
+
+- Fold the dashboard backend into one module and drop unused helpers
+  ([`e76f1bc`](https://github.com/Nya-Foundation/NyaProxy/commit/e76f1bc7b12086581a52585b1cad847a4c979ed2))
+
+The dashboard was six files of route registration around nine endpoints, each guarding against
+  dependencies that are always present. It is now one module. Endpoints the page never called are
+  gone (per-API metrics, key usage, per-API history and the history filters), as is the control
+  toggle that was always on.
+
+The history log keeps responses only, which is all the page reads, so its 2000 entries now cover
+  twice the traffic. The formatting helpers are replaced by plain debug lines, and the package no
+  longer re-exports internals as if it were a library.
+
+- Header helpers as plain functions, and small repository fixes
+  ([`038c722`](https://github.com/Nya-Foundation/NyaProxy/commit/038c722f8f163a36fa6cb20e8523b4e65533cae9))
+
+The header utilities were a class of static methods; they are module functions now, with the
+  template renderer reduced to one substitution. A template that names a variable with no value
+  fails the request instead of logging every variable value, the upstream key among them.
+
+Also: remove three unused style rules, make `make clean` work again (it called a script that does
+  not exist), and set the pytest-asyncio loop scope to silence its deprecation warning.
+
+- Remove dead code and the duplicate hop-by-hop header set
+  ([`80ebd14`](https://github.com/Nya-Foundation/NyaProxy/commit/80ebd146f9faaff9415cd2621d62346b5ef4fd28))
+
+- Table-driven body substitution and a compact load balancer
+  ([`d917324`](https://github.com/Nya-Foundation/NyaProxy/commit/d91732402c36b2670a37cabc3c91d0371cdbb1f6))
+
+The substitution engine evaluated its twenty condition operators through a 200-line if/elif ladder
+  and deep-copied the body once per rule. Operators are now a lookup table and the body is copied
+  once. Behaviour is unchanged: 200,000 random bodies and rule sets give identical results before
+  and after, apart from the unreachable legacy add/replace operation names, which the settings
+  schema already rejects.
+
+The load balancer keeps its five strategies in a third of the code.
+
+- **config**: Typed settings models replace the getter layer
+  ([`c703fe7`](https://github.com/Nya-Foundation/NyaProxy/commit/c703fe7b7d4bc575c779be16436b95f8988ef7ce))
+
+Pydantic models in nya/config/settings.py are now the single source of defaults, validation, and the
+  JSON Schema. They replace BUILTIN_API_DEFAULTS, the hand-written schema.json, the hand-rolled
+  semantic validation, and the ~50 one-line getters on ConfigManager.
+
+- Each API is resolved against default_settings once, at load. - A request pins its ApiSettings in
+  prepare_request and reads from that. - nya/schema.json is generated: run 'make schema' after
+  changing a model. - Nacho is confined to nya/config/manager.py.
+
+Config files are unchanged. server and default_settings may now be omitted.
+
+### Testing
+
+- Keep the stream assertion free of side effects
+  ([`527926f`](https://github.com/Nya-Foundation/NyaProxy/commit/527926ff920f55fa6565b2ebd1c31652b6ab4d8d))
+
+- Run the example configs against OpenAI- and NovelAI-shaped upstreams
+  ([`61ad5c6`](https://github.com/Nya-Foundation/NyaProxy/commit/61ad5c65c42a18639c8d035e92539a63fcd60e8b))
+
+The e2e suite used one generic mock, so nothing checked the two things the project is mostly used
+  for. These tests start NyaProxy from the files in configs/ and drive them the way real clients do.
+
+OpenAI-compatible: chat completions with and without streaming, models, embeddings, even use of the
+  key pool, silent failover from a rate-limited key, and upstream errors arriving in OpenAI's own
+  format. The Gemini example is checked for the fields its rules strip.
+
+NovelAI: the binary image stream arrives intact with the browser headers from the example, a burst
+  never puts two generations on one key (the mock refuses that with 429, as NovelAI does), only the
+  whitelisted path is proxied, and the Opus-tier rules clamp costly parameters.
+
+Remove scripts/burst.py, an unreferenced load-test tool that these and the existing e2e tests
+  replace.
+
+
 ## v0.8.2 (2026-07-20)
 
 ### Bug Fixes
