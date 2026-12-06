@@ -10,6 +10,8 @@ from typing import Awaitable, Optional
 import httpx
 from starlette.responses import StreamingResponse
 
+from ..common.constants import HOP_BY_HOP_HEADERS
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -93,18 +95,6 @@ async def handle_streaming_response(response: httpx.Response) -> StreamingRespon
     return streaming
 
 
-_HOP_BY_HOP_HEADERS = {
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-}
-
-
 def apply_response_headers(
     response, headers: httpx.Headers, *, streaming: bool
 ) -> None:
@@ -123,7 +113,7 @@ def apply_response_headers(
         for token in headers.get("connection", "").split(",")
         if token.strip()
     }
-    excluded = _HOP_BY_HOP_HEADERS | connection_tokens
+    excluded = HOP_BY_HOP_HEADERS | connection_tokens
     if streaming:
         excluded.add("content-length")
 

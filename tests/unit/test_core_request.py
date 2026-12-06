@@ -87,7 +87,7 @@ async def test_request_executor_execute_request_and_cleanup_on_processing_error(
     stream_ctx = response._stream_ctx
 
     with pytest.raises(RuntimeError):
-        await executor.process_response(response)
+        await executor.handle_normal_response(response)
     assert stream_ctx.closed is True
 
 

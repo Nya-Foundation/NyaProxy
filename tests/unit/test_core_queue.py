@@ -115,9 +115,6 @@ async def test_queue_processor_loop_handles_no_processor_expiry_success_and_erro
     successful = make_request()
     successful.api_name = "mock"
     successful.future = asyncio.Future()
-    queue._check_for_resource_limit = lambda api_name, **kwargs: asyncio.sleep(
-        0, result=("key-a", 0)
-    )
     await queue._queues["mock"].put(successful)
     task = asyncio.create_task(queue._process_api_queue("mock"))
     assert (await asyncio.wait_for(successful.future, timeout=1)).status_code == 200
@@ -234,7 +231,7 @@ async def test_configured_upstream_status_temporarily_blocks_selected_key(status
     blocked_key = control.get_key_limiter("mock", "key-a")
     assert blocked_key.blocked_until >= before + 30
     assert blocked_key.locked is False
-    assert await control.acquire_key("mock", enforce_rate_limits=False) == ("key-b", 0)
+    assert control.try_acquire_key("mock", enforce_rate_limits=False) == ("key-b", 0)
 
 
 @pytest.mark.asyncio
@@ -322,23 +319,6 @@ async def test_queue_wait_parks_until_expiry_and_counts_one_hit():
     # timed wait honoured min(true wait, remaining expiry).
     assert elapsed < 2.0
     assert metrics.hits == ["mock"]
-
-
-@pytest.mark.asyncio
-async def test_queue_resource_limit_checks_endpoint_and_key_waits():
-    config = CoreConfig()
-    control = TrafficManager(config)
-    queue = RequestQueue(config, control)
-
-    control.acquire_key = lambda api_name, **kwargs: asyncio.sleep(
-        0, result=(None, 0.5)
-    )
-    assert await queue._check_for_resource_limit("mock") == (None, 0.5)
-
-    control.acquire_key = lambda api_name, **kwargs: asyncio.sleep(
-        0, result=("key-a", 0)
-    )
-    assert await queue._check_for_resource_limit("mock") == ("key-a", 0.0)
 
 
 @pytest.mark.asyncio

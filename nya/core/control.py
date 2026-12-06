@@ -4,9 +4,8 @@ Simplified key manager that focuses on key availability and rate limiting.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
-from ..common.exceptions import APIKeyNotConfiguredError
 from ..services.lb import LoadBalancer
 from ..services.limit import DEFAULT_LOCK_TTL_SECONDS, RateLimiter
 from ..services.state import state_key
@@ -248,13 +247,6 @@ class TrafficManager:
         user_limiter = self.get_user_limiter(api_name, user)
         user_limiter.record()
 
-    def time_to_endpoint_ready(self, api_name: str) -> float:
-        """
-        Check if the API endpoint is available.
-        """
-        endpoint_limiter = self.get_endpoint_limiter(api_name)
-        return endpoint_limiter.time_until_reset()
-
     def time_to_user_ready(self, api_name: str, user: str) -> float:
         """
         Check if the User is ready for requests.
@@ -302,29 +294,14 @@ class TrafficManager:
 
         loop.create_task(_notify())
 
-    async def acquire_key(
-        self, api_name: str, *, enforce_rate_limits: bool = True
-    ) -> Tuple[Union[str, None], float]:
-        """
-        Atomically acquire a key if both the endpoint and key are available.
-
-        Args:
-            api_name: The name of the API to acquire a key for.
-        """
-        async with self._lock:
-            return self.try_acquire_key(
-                api_name, enforce_rate_limits=enforce_rate_limits
-            )
-
     def try_acquire_key(
         self, api_name: str, *, enforce_rate_limits: bool = True
-    ) -> Tuple[Union[str, None], float]:
+    ) -> Tuple[Optional[str], float]:
         """
         Acquire attempt for callers already holding the wait condition.
 
-        The caller MUST hold the traffic lock (via ``get_wait_condition`` or
-        ``acquire_key``); nothing here awaits, so the check and the grant are
-        one atomic step.
+        The caller MUST hold the traffic lock (via ``get_wait_condition``);
+        nothing here awaits, so the check and the grant are one atomic step.
         """
         endpoint_limiter = (
             self.get_endpoint_limiter(api_name) if enforce_rate_limits else None
@@ -357,25 +334,6 @@ class TrafficManager:
             return key, 0
 
         return None, 1.0
-
-    def select_any_key(self, api_name: str) -> Optional[str]:
-        """
-        Select a random key for the API bypassing rate limits.
-
-        Args:
-            api_name: The name of the API to select a key for.
-
-        Returns:
-            Optional[str]: The selected key if available, otherwise raises APIKeyNotConfiguredError.
-        """
-        lb = self.get_load_balancer(api_name)
-
-        # Select a random key from the load balancer
-        key = lb.next(strategy="random")
-        if not key:
-            raise APIKeyNotConfiguredError(api_name)
-
-        return key
 
     def release_key(
         self, api_name: str, key: str, *, refund_rate_limit: bool = True

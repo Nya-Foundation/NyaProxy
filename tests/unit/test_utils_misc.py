@@ -31,9 +31,6 @@ def test_header_utils_templates_filter_and_merge_headers():
             "X-Original": "yes",
         },
     )
-    merged = HeaderUtils.merge_headers(
-        Headers({"X-Original": "old", "Keep-Alive": "timeout=5"}), processed
-    )
 
     assert HeaderUtils.extract_required_variables(
         {"x": "${{ key }} ${{ values }}"}
@@ -46,7 +43,7 @@ def test_header_utils_templates_filter_and_merge_headers():
     assert "connection" not in processed
     assert "authorization" not in processed
     assert "transfer-encoding" not in processed
-    assert merged["X-Original"] == "yes"
+    assert processed["X-Original"] == "yes"
     assert "connection" not in processed
 
 

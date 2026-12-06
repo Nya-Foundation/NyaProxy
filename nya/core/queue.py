@@ -7,7 +7,7 @@ import logging
 import random
 import time
 import traceback
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 
 from ..common.constants import QUEUE_WAIT_HEARTBEAT_SECONDS
 from ..common.exceptions import (
@@ -406,23 +406,6 @@ class RequestQueue:
         user_wait = self.control.time_to_user_ready(api_name, request.user)
 
         return max(ip_wait, user_wait)
-
-    async def _check_for_resource_limit(
-        self, api_name: str, *, enforce_rate_limits: bool = True
-    ) -> Tuple[Optional[str], float]:
-        """
-        One atomic attempt to acquire endpoint quota and a key.
-
-        Kept for compatibility with callers outside the wait loop; the loop
-        itself calls ``try_acquire_key`` directly while holding the wait
-        condition.
-        """
-        key, wait_time = await self.control.acquire_key(
-            api_name, enforce_rate_limits=enforce_rate_limits
-        )
-        if wait_time > 0:
-            return None, wait_time
-        return key, 0.0
 
     async def _handle_retry(self, request: "ProxyRequest", retry_delay: float) -> None:
         """

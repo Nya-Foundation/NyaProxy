@@ -5,7 +5,7 @@ Header processing utilities for NyaProxy.
 import ipaddress
 import logging
 import re
-from typing import Any, Dict, Iterable, Optional, Set, Union
+from typing import Any, Dict, Iterable, Optional, Set
 
 from httpx import Headers
 
@@ -231,31 +231,3 @@ class HeaderUtils:
         else:
             # Convert any other type to string
             return str(value)
-
-    @staticmethod
-    def merge_headers(
-        base_headers: Union[Dict[str, str], Headers], override_headers: Dict[str, str]
-    ) -> Headers:
-        """
-        Merge two sets of headers, with override_headers taking precedence.
-
-        Args:
-            base_headers: Base headers dictionary
-            override_headers: Headers that will override base headers
-
-        Returns:
-            Merged headers dictionary
-        """
-        # Use CaseInsensitiveDict to handle case-insensitive lookups but preserve casing
-        result = Headers(base_headers)
-
-        # Merge in override headers
-        for key, value in override_headers.items():
-            result[key] = value  # Will override case-insensitively but preserve case
-
-        # Remove excluded headers
-        for header in EXCLUDED_REQUEST_HEADERS:
-            if header.lower() in result:  # Case-insensitive check
-                del result[header.lower()]
-
-        return result  # Convert back to regular dict for compatibility

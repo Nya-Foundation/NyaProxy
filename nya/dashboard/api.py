@@ -8,7 +8,6 @@ this module only constructs the app and wires those route groups in.
 
 import importlib.resources
 import logging
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -46,11 +45,8 @@ class DashboardAPI:
         """
         self.enable_control = enable_control
 
-        # Set up template / static directories.
-        self.www_dir = self.get_html_directory()
+        self.www_dir = Path(str(importlib.resources.files("nya") / "html"))
         static_dir = self.www_dir / "static"
-        os.makedirs(static_dir / "css", exist_ok=True)
-        os.makedirs(static_dir / "js", exist_ok=True)
 
         # Dependencies, wired in later via the set_* methods.
         self.metrics_collector: Optional["MetricsCollector"] = None
@@ -82,17 +78,6 @@ class DashboardAPI:
         register_queue_routes(self.app, self)
         if self.enable_control:
             register_control_routes(self.app, self)
-
-    def get_html_directory(self) -> Path:
-        """
-        Get the html directory path.
-        """
-        try:
-            # Try the new-style importlib.resources API
-            return Path(str(importlib.resources.files("nya") / "html"))
-        except (AttributeError, ImportError):
-            # Fall back to package-relative resolution for older Python versions
-            return Path(__file__).parent / "html"
 
     def set_metrics_collector(self, metrics_collector: "MetricsCollector") -> None:
         """Set the metrics collector."""

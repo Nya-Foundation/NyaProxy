@@ -6,7 +6,7 @@ Constants used throughout the NyaProxy application.
 DEFAULT_CONFIG_NAME = "config.yaml"
 
 # Default Config Validation Schema
-DEFAULT_SCHEMA_NAME = "schema.json"  # Previously schema.json, now using yaml format
+DEFAULT_SCHEMA_NAME = "schema.json"
 
 # Default Host and Port
 DEFAULT_HOST = "127.0.0.1"
@@ -19,7 +19,6 @@ API_PATH_PREFIX = "/api/"
 # copied through a proxy.  ``connection`` may nominate additional headers at
 # runtime; the static names cover the standard set.
 HOP_BY_HOP_HEADERS = {
-    "content-length",
     "connection",
     "keep-alive",
     "proxy-authenticate",
@@ -33,6 +32,7 @@ HOP_BY_HOP_HEADERS = {
 # Request headers that describe the connection between the client and
 # NyaProxy, rather than the request NyaProxy sends upstream.
 EXCLUDED_REQUEST_HEADERS = HOP_BY_HOP_HEADERS | {
+    "content-length",
     "upgrade-insecure-requests",
     "proxy-connection",
     "x-forwarded-for",

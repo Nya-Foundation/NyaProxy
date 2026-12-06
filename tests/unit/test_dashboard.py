@@ -247,16 +247,6 @@ def test_control_routes_absent_when_disabled():
     assert client.post("/api/queue/clear").status_code == 404
 
 
-def test_dashboard_html_directory_fallback(monkeypatch):
-    monkeypatch.setattr(
-        "nya.dashboard.api.importlib.resources.files",
-        lambda package: (_ for _ in ()).throw(AttributeError("old python")),
-    )
-    dashboard = object.__new__(DashboardAPI)
-
-    assert dashboard.get_html_directory().name == "html"
-
-
 def test_dashboard_index_template_failure_returns_500(monkeypatch):
     def broken_open_text(*args, **kwargs):
         raise FileNotFoundError("missing")

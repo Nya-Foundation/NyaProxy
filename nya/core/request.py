@@ -9,10 +9,10 @@ from typing import TYPE_CHECKING, Optional, Union
 import httpx
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
+from ..common.constants import HOP_BY_HOP_HEADERS
 from ..utils.formatting import format_elapsed_time, json_safe_dumps
 from ..utils.redaction import redact_sensitive_data
 from .streaming import (
-    _HOP_BY_HOP_HEADERS,
     apply_response_headers,
     detect_streaming_content,
     handle_streaming_response,
@@ -195,24 +195,6 @@ class RequestExecutor:
             pool=10.0,
         )
 
-    async def process_response(
-        self,
-        response: httpx.Response,
-    ) -> Union[Response, JSONResponse, StreamingResponse]:
-        """
-        Process and forward the response to the client.
-        """
-        try:
-            if detect_streaming_content(response.headers):
-                return await handle_streaming_response(response)
-
-            return await self.handle_normal_response(response)
-        except Exception:
-            # Ensure cleanup happens even if processing fails
-            if hasattr(response, "_stream_ctx") and response._stream_ctx:
-                await response._stream_ctx.__aexit__(None, None, None)
-            raise
-
     async def handle_normal_response(
         self,
         response: httpx.Response,
@@ -273,7 +255,7 @@ class RequestExecutor:
             for token in headers.get("connection", "").split(",")
             if token.strip()
         }
-        excluded = _HOP_BY_HOP_HEADERS | connection_tokens
+        excluded = HOP_BY_HOP_HEADERS | connection_tokens
         return [
             (name, value)
             for name, value in headers.multi_items()
