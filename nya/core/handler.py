@@ -143,7 +143,10 @@ class RequestHandler:
         if not rules:
             return
 
-        request.content = orjson.dumps(apply_body_substitutions(request.content, rules))
+        # A body that is not a JSON object or array goes upstream untouched.
+        body = apply_body_substitutions(request.content, rules)
+        if isinstance(body, (dict, list)):
+            request.content = orjson.dumps(body)
 
     async def process_request_headers(self, request: ProxyRequest) -> None:
         """

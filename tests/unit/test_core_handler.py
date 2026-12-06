@@ -123,6 +123,11 @@ async def test_handler_process_headers_and_json_body_substitution():
     assert request.headers["host"] == "upstream.test"
     assert request.content == b'{"ok":true,"extra":1}'
 
+    for untouched in (b"{not json", b'"a string"'):
+        request.content = untouched
+        handler.process_request_body(request)
+        assert request.content == untouched
+
 
 @pytest.mark.asyncio
 async def test_custom_upstream_header_does_not_forward_gateway_authorization():
