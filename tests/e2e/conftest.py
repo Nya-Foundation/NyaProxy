@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import os
 import random
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,25 @@ def wait_for_http(url: str, headers: dict[str, str] | None = None) -> None:
             last_error = exc
         time.sleep(0.05)
     raise RuntimeError(f"Timed out waiting for {url}: {last_error}")
+
+
+@contextlib.contextmanager
+def serve(app: FastAPI) -> Iterator[str]:
+    """Run an app on a free loopback port for the block; yields its URL."""
+    port = get_free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"
+        )
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    wait_for_http(f"http://127.0.0.1:{port}/health")
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
 
 
 @dataclass
@@ -76,7 +97,6 @@ class UpstreamState:
 def upstream_server():
     state = UpstreamState()
     app = FastAPI()
-    port = get_free_port()
 
     @app.api_route(
         "/{path:path}",
@@ -167,22 +187,8 @@ def upstream_server():
             content={"key": key, "path": f"/{path}", "status": status},
         )
 
-    config = uvicorn.Config(
-        app,
-        host="127.0.0.1",
-        port=port,
-        log_level="warning",
-        lifespan="off",
-    )
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    wait_for_http(f"http://127.0.0.1:{port}/health")
-
-    yield f"http://127.0.0.1:{port}", state
-
-    server.should_exit = True
-    thread.join(timeout=5)
+    with serve(app) as url:
+        yield url, state
 
 
 @pytest.fixture

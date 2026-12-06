@@ -162,6 +162,8 @@ Current E2E coverage includes:
 - streaming response forwarding
 - request body substitution
 
+`tests/e2e/test_providers.py` covers the main real-world uses. It starts NyaProxy from the example files in `configs/` and runs them against mock upstreams shaped like an OpenAI-compatible API and the NovelAI image API (`tests/e2e/mock_providers.py`). A change to an example config or to core proxy behavior should keep these passing.
+
 Keep E2E tests focused. Prefer one test per user-visible proxy behavior. Do not duplicate unit-level assertions in E2E unless the behavior only appears when the proxy, config file, queue, and upstream server run together.
 
 For coverage information:
