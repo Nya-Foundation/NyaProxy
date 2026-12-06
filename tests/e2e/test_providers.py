@@ -67,7 +67,7 @@ def example_proxy(tmp_path):
     def start(example: str, upstream_url: str, keys: list[str], **overrides) -> str:
         config = yaml.safe_load((CONFIGS / f"{example}.yaml").read_text())
         config["server"]["api_key"] = PROXY_KEY
-        config["server"]["logging"]["log_file"] = str(tmp_path / "proxy.log")
+        config["server"]["logging"] = {"log_file": str(tmp_path / "proxy.log")}
         ((api_name, api),) = config["apis"].items()
         api["endpoint"] = upstream_url + urlparse(api["endpoint"]).path
         api["variables"]["keys"] = keys

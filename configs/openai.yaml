@@ -1,89 +1,41 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/Nya-Foundation/NyaProxy/main/nya/schema.json
-server:
-  api_key: change-me-proxy-key # replace before deploying; this key gates ALL access to NyaProxy
-  logging:
-    enabled: true
-    level: info
-    log_file: app.log
-  proxy:
-    enabled: false
-    address: socks5://username:password@proxy.example.com:1080
-  dashboard:
-    enabled: true
-  trusted_proxies: []
-  cors:
-    # Allow all origins with "*", but specify exact origins when allow_credentials is true for security
-    allow_origins: ["*"]
-    allow_credentials: false
-    allow_methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
-    allow_headers: ["*"]
+#
+# OpenAI, or any provider with an OpenAI-compatible API: change `endpoint`.
+#
+#   OpenAI      https://api.openai.com/v1
+#   Anthropic   https://api.anthropic.com/v1
+#   DeepSeek    https://api.deepseek.com/v1
+#   Mistral     https://api.mistral.ai/v1
+#   OpenRouter  https://openrouter.ai/api/v1
+#   Ollama      http://localhost:11434/v1
+#   Gemini      see gemini.yaml
+#
+# Clients then use http://<host>:8080/api/openai as their base URL and the
+# proxy key as their API key. Settings left out keep their defaults.
 
-# Default configuration applied to all API endpoints unless overridden
-default_settings:
-  key_variable: keys
-  key_concurrency: true # mark it as true if each key can handle multiple concurrent requests, otherwise the key will be locked until the request completes
-  randomness: 0.0 # Random delay of (0.0-x)s to introduce variability in request timing and avoid detection due to consistent request patterns due to rate limits
-  load_balancing_strategy: round_robin
-  # Path and method filtering
-  allowed_paths:
-    enabled: false # Set to true to enable request path filtering
-    mode: whitelist # if "whitelist", only allow listed paths; if "blacklist", block listed paths
-    paths:
-      - "*"
-  allowed_methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] # Allowed HTTP methods for the API
-  queue:
-    max_size: 200
-    max_workers: 10 # Maximum number of concurrent workers for processing requests
-    expiry_seconds: 300
-  rate_limit:
-    enabled: true
-    endpoint_rate_limit: 10/s # Default endpoint rate limit - can be overridden per API
-    key_rate_limit: 10/m # Default key rate limit - can be overridden per API
-    ip_rate_limit: 5000/d # IP-based rate limit to protect against abuse and key redistribution
-    user_rate_limit: 5000/d # User-based rate limit per proxy API key defined in server section
-    rate_limit_paths: 
-      - "*"
-  retry:
-    enabled: true
-    attempts: 3
-    retry_after_seconds: 1
-    retry_request_methods: [ POST, GET, PUT, DELETE, PATCH, OPTIONS ]
-    retry_status_codes: [ 429, 500, 502, 503, 504 ]
-  key_blocking:
-    enabled: false # Set to true to take a key out of rotation after the statuses below
-    status_codes: [ 403 ]
-    duration_seconds: 300 # How long a quarantined key stays unavailable
-  timeouts:
-    request_timeout_seconds: 300
+server:
+  api_key: change-me-proxy-key # replace before deploying
+  cors:
+    allow_methods: [GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS]
+    allow_headers: ["*"]
 
 apis:
   openai:
-    # Example for OpenAI-compatible API endpoint
     name: OpenAI API
-    # Supported endpoints:
-    # Gemini: https://generativelanguage.googleapis.com/v1beta/openai
-    # OpenAI: https://api.openai.com/v1
-    # Anthropic: https://api.anthropic.com/v1
-    # DeepSeek: https://api.deepseek.com/v1
-    # Mistral: https://api.mistral.ai/v1
-    # OpenRouter: https://api.openrouter.ai/v1
-    # Ollama: http://localhost:11434/v1
     endpoint: https://api.openai.com/v1
-    aliases:
-    - oai
-    key_variable: keys
+    aliases: [oai]
     headers:
-      Authorization: 'Bearer ${{keys}}'
+      Authorization: "Bearer ${{keys}}"
     variables:
       keys:
-      - your_openai_key_1
-      - your_openai_key_2
-      - your_openai_key_3
+        - your_openai_key_1
+        - your_openai_key_2
+        - your_openai_key_3
     load_balancing_strategy: least_requests
     rate_limit:
       enabled: true
-      endpoint_rate_limit: 5000/d # Update this OpenAI endpoint rate limit as needed
-      key_rate_limit: 100/m # Update this OpenAI key rate limit as needed
-      rate_limit_paths:
-        - "/chat/*"
-        - "/images/*"
+      endpoint_rate_limit: 5000/d # the whole pool
+      key_rate_limit: 100/m # each upstream key
+      ip_rate_limit: 5000/d # each client IP
+      user_rate_limit: 5000/d # each proxy key
+      rate_limit_paths: ["/chat/*", "/images/*"]

@@ -1,102 +1,51 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/Nya-Foundation/NyaProxy/main/nya/schema.json
-server:
-  api_key: change-me-proxy-key # replace before deploying; this key gates ALL access to NyaProxy
-  logging:
-    enabled: true
-    level: info
-    log_file: app.log
-  proxy:
-    enabled: false
-    address: socks5://username:password@proxy.example.com:1080
-  dashboard:
-    enabled: true
-  trusted_proxies: []
-  cors:
-    # Allow all origins with "*", but specify exact origins when allow_credentials is true for security
-    allow_origins: ["*"]
-    allow_credentials: false
-    allow_methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
-    allow_headers: ["*"]
+#
+# Google Gemini through its OpenAI-compatible endpoint.
+#
+# Clients use http://<host>:8080/api/gemini as their base URL and the proxy
+# key as their API key. Settings left out keep their defaults.
 
-# Default configuration applied to all API endpoints unless overridden
-default_settings:
-  key_variable: keys
-  key_concurrency: true # mark it as true if each key can handle multiple concurrent requests, otherwise the key will be locked until the request completes
-  randomness: 0.0 # Random delay of (0.0-x)s to introduce variability in request timing and avoid detection due to consistent request patterns due to rate limits
-  load_balancing_strategy: round_robin
-  # Path and method filtering
-  allowed_paths:
-    enabled: false # Set to true to enable request path filtering
-    mode: whitelist # if "whitelist", only allow listed paths; if "blacklist", block listed paths
-    paths:
-      - "*"
-  allowed_methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"] # Allowed HTTP methods for the API
-  queue:
-    max_size: 200
-    max_workers: 10 # Maximum number of concurrent workers for processing requests
-    expiry_seconds: 300
-  rate_limit:
-    enabled: true
-    endpoint_rate_limit: 10/s # Default endpoint rate limit - can be overridden per API
-    key_rate_limit: 10/m # Default key rate limit - can be overridden per API
-    ip_rate_limit: 5000/d # IP-based rate limit to protect against abuse and key redistribution
-    user_rate_limit: 5000/d # User-based rate limit per proxy API key defined in server section
-    rate_limit_paths: 
-      - "*"
-  retry:
-    enabled: true
-    attempts: 3
-    retry_after_seconds: 1
-    retry_request_methods: [ POST, GET, PUT, DELETE, PATCH, OPTIONS ]
-    retry_status_codes: [ 429, 500, 502, 503, 504 ]
-  key_blocking:
-    enabled: false # Set to true to take a key out of rotation after the statuses below
-    status_codes: [ 403 ]
-    duration_seconds: 300 # How long a quarantined key stays unavailable
-  timeouts:
-    request_timeout_seconds: 300
+server:
+  api_key: change-me-proxy-key # replace before deploying
+  cors:
+    allow_methods: [GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS]
+    allow_headers: ["*"]
 
 apis:
   gemini:
     name: Google Gemini API
     endpoint: https://generativelanguage.googleapis.com/v1beta/openai
-    aliases:
-    - google
-    key_variable: keys
+    aliases: [google]
     headers:
-      Authorization: 'Bearer ${{keys}}'
+      Authorization: "Bearer ${{keys}}"
     variables:
       keys:
-      - your_gemini_key_1
-      - your_gemini_key_2
-      - your_gemini_key_3
+        - your_gemini_key_1
+        - your_gemini_key_2
+        - your_gemini_key_3
     load_balancing_strategy: least_requests
     rate_limit:
       enabled: true
-      # For Gemini-2.5-pro-exp-03-25, rate limits per key are 5 RPM and 25 RPD
-      # Endpoint rate limit should be n × per-key-RPD, where n is the number of keys
+      # Set these from your model's free-tier quota: the pool limit is the
+      # per-key daily quota times the number of keys.
       endpoint_rate_limit: 75/d
       key_rate_limit: 5/m
-      # Paths to apply rate limits (prefix match, trailing * wildcard) - defaults to all paths "*"
-      rate_limit_paths:
-        - "/chat/*"
-        - "/images/*"
-
-    # Request body substitution settings
+      ip_rate_limit: 5000/d
+      user_rate_limit: 5000/d
+      rate_limit_paths: ["/chat/*", "/images/*"]
+    # Gemini rejects these two OpenAI parameters, so drop them.
     request_body_substitution:
       enabled: true
-      # Substitution rules for request body with JMEPath
       rules:
-        # Since Gemini API doesn't support frequency_penalty and presence_penalty, we remove them with these rules
-        - name: "Remove frequency_penalty"
+        - name: Remove frequency_penalty
           operation: remove
-          path: "frequency_penalty"
+          path: frequency_penalty
           conditions:
-            - field: "frequency_penalty"
-              operator: "exists"
-        - name: "Remove presence_penalty"
+            - field: frequency_penalty
+              operator: exists
+        - name: Remove presence_penalty
           operation: remove
-          path: "presence_penalty"
+          path: presence_penalty
           conditions:
-            - field: "presence_penalty"
-              operator: "exists"
+            - field: presence_penalty
+              operator: exists
