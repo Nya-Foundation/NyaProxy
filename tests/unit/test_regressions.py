@@ -10,7 +10,7 @@ import pytest
 from httpx import Headers
 
 from nya.services.limit import RateLimiter
-from nya.utils.header import HeaderUtils
+from nya.utils import header
 
 # --------------------------------------------------------------------------
 # RateLimiter.block_for on unlimited limiters (key cool-down after 429)
@@ -66,9 +66,9 @@ def test_clear_resets_block():
     ],
 )
 def test_parse_source_ip_ignores_malformed_values(headers):
-    assert HeaderUtils.parse_source_ip_address(Headers(headers)) is None
+    assert header.parse_source_ip_address(Headers(headers)) is None
 
 
 def test_parse_source_ip_still_accepts_valid_values():
     headers = Headers({"x-forwarded-for": "203.0.113.7, 10.0.0.1"})
-    assert HeaderUtils.parse_source_ip_address(headers) == "203.0.113.7"
+    assert header.parse_source_ip_address(headers) == "203.0.113.7"

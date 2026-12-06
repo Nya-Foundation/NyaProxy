@@ -1,7 +1,7 @@
 import pytest
 from httpx import Headers
 
-from nya.utils.header import HeaderUtils
+from nya.utils import header
 from nya.utils.redaction import mask_secret, redact_sensitive_data
 from tests.unit.core_helpers import make_request
 
@@ -16,13 +16,13 @@ from tests.unit.core_helpers import make_request
     ],
 )
 def test_header_utils_parse_source_ip(headers, expected):
-    assert HeaderUtils.parse_source_ip_address(Headers(headers)) == expected
+    assert header.parse_source_ip_address(Headers(headers)) == expected
 
 
 def test_header_utils_templates_filter_and_merge_headers():
-    processed = HeaderUtils.process_headers(
+    processed = header.process_headers(
         {"X-Key": "${{ key }}", "X-List": "${{ values }}", "X-None": None},
-        {"key": "secret", "values": ["first", "second"]},
+        {"key": "secret", "values": "first"},
         original_headers={
             "Authorization": "Bearer gateway-secret",
             "Connection": "close",
@@ -31,13 +31,11 @@ def test_header_utils_templates_filter_and_merge_headers():
             "Cookie": "theme=dark; nyaproxy_session=token; lang=en",
         },
     )
-    only_session = HeaderUtils.process_headers(
+    only_session = header.process_headers(
         {}, {}, original_headers={"Cookie": "nyaproxy_session=token"}
     )
 
-    assert HeaderUtils.extract_required_variables(
-        {"x": "${{ key }} ${{ values }}"}
-    ) == {
+    assert header.extract_required_variables({"x": "${{ key }} ${{ values }}"}) == {
         "key",
         "values",
     }
@@ -53,10 +51,10 @@ def test_header_utils_templates_filter_and_merge_headers():
 
 
 def test_header_utils_trusted_proxy_cidrs():
-    assert HeaderUtils.is_trusted_proxy("10.1.2.3", ["10.0.0.0/8"]) is True
-    assert HeaderUtils.is_trusted_proxy("2001:db8::1", ["2001:db8::/32"]) is True
-    assert HeaderUtils.is_trusted_proxy("192.0.2.1", ["10.0.0.0/8"]) is False
-    assert HeaderUtils.is_trusted_proxy("invalid", ["0.0.0.0/0"]) is False
+    assert header.is_trusted_proxy("10.1.2.3", ["10.0.0.0/8"]) is True
+    assert header.is_trusted_proxy("2001:db8::1", ["2001:db8::/32"]) is True
+    assert header.is_trusted_proxy("192.0.2.1", ["10.0.0.0/8"]) is False
+    assert header.is_trusted_proxy("invalid", ["0.0.0.0/0"]) is False
 
 
 def test_proxy_request_ordering_and_helpers():

@@ -192,10 +192,6 @@ main.container {
   margin-bottom: var(--sp-7);
 }
 
-.band-horizon {
-  margin-top: calc(-1 * var(--sp-5));
-}
-
 .section-head {
   display: flex;
   align-items: center;
@@ -1152,14 +1148,6 @@ main.container {
 
 .eyebrow,
 .section-kicker,
-.panel-kicker {
-  color: var(--accent-strong);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-}
-
 .eyebrow {
   display: flex;
   align-items: center;
@@ -1267,13 +1255,6 @@ main.container {
   color: var(--accent-strong);
   font-size: 14px;
   font-weight: 500;
-}
-
-.metric-icon-live {
-  color: var(--ok);
-  border-color: color-mix(in srgb, var(--ok) 30%, var(--border));
-  background: var(--ok-bg);
-  font-size: 8px;
 }
 
 .tile-value {

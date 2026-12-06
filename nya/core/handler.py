@@ -12,7 +12,7 @@ import orjson
 from ..common.constants import API_PATH_PREFIX
 from ..common.exceptions import MissingAPIKeyError, VariablesConfigurationError
 from ..common.models import ProxyRequest
-from ..utils.header import HeaderUtils
+from ..utils import header
 from ..utils.substitution import apply_body_substitutions
 
 logger = logging.getLogger(__name__)
@@ -50,8 +50,8 @@ class RequestHandler:
         request._rate_limited = self.should_enforce_rate_limit(api, trail_path)
 
         trusted_proxies = settings.server.trusted_proxies
-        if HeaderUtils.is_trusted_proxy(request.ip, trusted_proxies):
-            proxy_ip = HeaderUtils.parse_source_ip_address(request.headers)
+        if header.is_trusted_proxy(request.ip, trusted_proxies):
+            proxy_ip = header.parse_source_ip_address(request.headers)
             if proxy_ip:
                 logger.debug(
                     f"Resolved client IP {proxy_ip} from headers "
@@ -165,13 +165,13 @@ class RequestHandler:
         request.headers["host"] = str(urlparse(request.url).netloc)
 
         try:
-            for var in HeaderUtils.extract_required_variables(api.headers):
+            for var in header.extract_required_variables(api.headers):
                 if var != api.key_variable:
                     var_values[var] = random.choice(api.values(var))
 
             # process_headers drops the client's Authorization, which
             # authenticates the caller to NyaProxy and must not go upstream.
-            request.headers = HeaderUtils.process_headers(
+            request.headers = header.process_headers(
                 api.headers, var_values, original_headers=dict(request.headers)
             )
         except Exception as e:

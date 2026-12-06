@@ -43,7 +43,8 @@ schema:  ## Regenerate nya/schema.json from the settings models
 	$(PYTHON) -c "import json; from nya.config.settings import json_schema; print(json.dumps(json_schema(), indent=2))" > nya/schema.json
 
 clean:  ## Remove build artifacts, caches, and generated reports
-	$(PYTHON) .clean.py
+	rm -rf build dist reports *.egg-info .pytest_cache .mypy_cache .ruff_cache
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +
 
 build:  ## Build the distributable package into dist/
 	$(PYTHON) -m build

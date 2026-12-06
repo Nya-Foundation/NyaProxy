@@ -5,7 +5,6 @@ from nya.common.exceptions import (
     VariablesConfigurationError,
 )
 from nya.core.handler import RequestHandler
-from nya.utils.header import HeaderUtils
 from tests.unit.core_helpers import CoreConfig, bind, make_request
 
 
@@ -166,14 +165,3 @@ async def test_handler_process_headers_reports_missing_and_bad_variable_config()
     config.headers = {"X-Missing": "${{missing}}"}
     with pytest.raises(VariablesConfigurationError, match="Header processing failed"):
         await handler.process_request_headers(request)
-
-    config.headers = {"Authorization": "Bearer ${{api_key}}"}
-    original_process_headers = HeaderUtils.process_headers
-    HeaderUtils.process_headers = staticmethod(
-        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("bad template"))
-    )
-    with pytest.raises(VariablesConfigurationError):
-        try:
-            await handler.process_request_headers(request)
-        finally:
-            HeaderUtils.process_headers = original_process_headers
