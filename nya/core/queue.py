@@ -1,13 +1,13 @@
 """
-Simple priority queue for handling requests with built-in retry priority.
+Per-API priority queues whose workers hold each request until a key is free.
 """
 
 import asyncio
 import logging
 import random
 import time
-import traceback
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Optional
 
 from ..common.constants import QUEUE_WAIT_HEARTBEAT_SECONDS
 from ..common.exceptions import (
@@ -16,7 +16,7 @@ from ..common.exceptions import (
     ReachedMaxRetriesError,
     RequestExpiredError,
 )
-from ..utils.redaction import mask_secret
+from .streaming import UpstreamStreamingResponse
 
 logger = logging.getLogger(__name__)
 
@@ -24,71 +24,61 @@ if TYPE_CHECKING:
     from starlette.responses import Response
 
     from ..common.models import ProxyRequest
-    from ..config import ConfigManager
     from ..services.metrics import MetricsCollector
-    from .control import TrafficManager
+    from .control import Lease, TrafficManager
+
+Processor = Callable[["ProxyRequest"], Awaitable["Response"]]
 
 
 class RequestQueue:
-    """
-    Simple priority queue that processes requests using worker pools.
-    """
-
     def __init__(
         self,
-        config: "ConfigManager",
         traffic_manager: "TrafficManager",
+        processor: Processor,
         metrics_collector: Optional["MetricsCollector"] = None,
     ):
         """
-        Initialize the simple queue.
+        Args:
+            processor: Makes one upstream attempt for a request that holds a key
         """
-        self.config = config
         self.control = traffic_manager
+        self._processor = processor
         self.metrics_collector = metrics_collector
 
-        # Priority queues for each API
-        self._queues: Dict[str, asyncio.PriorityQueue] = {}
+        self._queues: dict[str, asyncio.PriorityQueue] = {}
+        self._worker_tasks: dict[str, list[asyncio.Task]] = {}
+        # Workers between claiming a request and finishing it, and the ones
+        # told to stop once they have: shrinking a pool never drops a request.
+        self._busy: set[asyncio.Task] = set()
+        self._retiring: set[asyncio.Task] = set()
 
-        # Worker tasks for concurrent processing
-        self._worker_tasks: Dict[str, List[asyncio.Task]] = {}
+        # Delayed retries are not in the priority queue while they sleep, so
+        # they are tracked here for queue-control and shutdown to cancel.
+        self._retry_tasks: dict[asyncio.Task, ProxyRequest] = {}
 
-        # Pending delayed retries and their requests. Keeping the association
-        # lets queue-control and shutdown cancel retries that are not currently
-        # visible in the priority queue.
-        self._retry_tasks: Dict[asyncio.Task, "ProxyRequest"] = {}
-
-        # Requests a worker has claimed and is holding while it waits for a
-        # key or quota. They are no longer in the priority queue, so qsize()
-        # alone under-reports how much work is actually waiting — with few
-        # concurrent clients it reads zero while every worker spins.
-        self._waiting: Dict[str, int] = {}
-
-        # Registered processor
-        self._processor: Optional[Callable[["ProxyRequest"], Awaitable["Response"]]] = (
-            None
-        )
+        # Requests a worker has claimed and is holding until a key or quota
+        # frees. They have left the priority queue, so qsize() alone would
+        # under-report the work that is waiting.
+        self._waiting: dict[str, int] = {}
 
     async def enqueue_request(
-        self, request: "ProxyRequest", priority: Optional[int] = None
+        self, request: "ProxyRequest", priority: int | None = None
     ) -> asyncio.Future:
         """
-        Enqueue a request for processing.
+        Queue a prepared request; the returned future resolves to its response.
+
+        Raises:
+            QueueFullError: The API's queue is at its configured size
         """
         api_name = request.api_name
         request.priority = priority or request.priority
 
-        # Initialize queue and workers if needed
-        await self._setup_endpoint_processor(api_name)
+        self._ensure_workers(api_name, request.settings.queue.max_workers)
 
-        # Check queue size
-        if self._queues[api_name].qsize() >= self.config.get_api_queue_size(api_name):
+        if self._queues[api_name].qsize() >= request.settings.queue.max_size:
             raise QueueFullError(api_name=api_name)
 
-        # Create future and attach to request
         request.future = asyncio.Future()
-
-        # Add to queue
         await self._queues[api_name].put(request)
 
         if self.metrics_collector:
@@ -96,144 +86,144 @@ class RequestQueue:
 
         return request.future
 
-    async def _setup_endpoint_processor(self, api_name: str) -> None:
+    def _ensure_workers(self, api_name: str, count: int) -> None:
         """
-        Ensure API queue and workers are initialized.
+        Size the API's worker pool to ``count``.
+
+        A worker handles one request at a time, so the pool size is the API's
+        concurrency limit.
         """
+        self._queues.setdefault(api_name, asyncio.PriorityQueue())
+        workers = self._worker_tasks.setdefault(api_name, [])
 
-        if api_name in self._queues:
-            return
+        while len(workers) < count:
+            workers.append(asyncio.create_task(self._process_api_queue(api_name)))
 
-        self._queues[api_name] = asyncio.PriorityQueue()
-
-        # Start one worker task per allowed concurrent request; each worker
-        # processes a single request at a time, so worker count is the
-        # concurrency limit.
-        max_workers = self.config.get_api_max_workers(api_name) or 10
-        self._worker_tasks[api_name] = [
-            asyncio.create_task(self._process_api_queue(api_name))
-            for _ in range(max_workers)
-        ]
+        for task in workers[count:]:
+            if task in self._busy:
+                self._retiring.add(task)
+            else:
+                task.cancel()
+        del workers[count:]
 
     async def _process_api_queue(self, api_name: str) -> None:
-        """
-        Process requests for a specific API using worker pool.
-        """
-        if not self._processor:
-            logger.warning(f"No processor registered for {api_name}")
+        task = asyncio.current_task()
+        assert task is not None
+        queue = self._queues[api_name]
+
+        while task not in self._retiring:
+            request: ProxyRequest = await queue.get()
+            self._busy.add(task)
+            try:
+                await self._handle_claimed_request(api_name, request)
+            except Exception:
+                logger.exception(f"Error in queue processor for {api_name}")
+                await asyncio.sleep(1)
+            finally:
+                self._busy.discard(task)
+
+        self._retiring.discard(task)
+
+    async def _handle_claimed_request(
+        self, api_name: str, request: "ProxyRequest"
+    ) -> None:
+        # The client may have timed out or disconnected while queued.
+        if request.future.done():
             return
 
-        while True:
-            try:
-                # Get next request (blocks until available)
-                request: "ProxyRequest" = await self._queues[api_name].get()
-
-                # Drop requests the client no longer waits for (timeout or
-                # disconnect cancelled the future) before spending quota.
-                if request.future.done():
-                    continue
-
-                # Check if request expired
-                if self._is_request_expired(request):
-                    request.future.set_exception(
-                        RequestExpiredError(
-                            api_name=api_name, wait_time=time.time() - request.added_at
-                        )
-                    )
-                    continue
-
-                self._waiting[api_name] = self._waiting.get(api_name, 0) + 1
-                try:
-                    key = await self._wait_for_key(api_name, request)
-                finally:
-                    self._waiting[api_name] = max(0, self._waiting.get(api_name, 1) - 1)
-                if key is None:
-                    continue
-
-                request.api_key = key
-
-                await self._process_with_worker(api_name, request)
-
-            except Exception as e:
-                logger.error(
-                    f"Error in queue processor for {api_name}: {e}, traceback: {traceback.format_exc()}    "
+        if self._is_request_expired(request):
+            request.future.set_exception(
+                RequestExpiredError(
+                    api_name=api_name, wait_time=time.time() - request.added_at
                 )
-                await asyncio.sleep(1)
+            )
+            return
+
+        self._waiting[api_name] = self._waiting.get(api_name, 0) + 1
+        try:
+            lease = await self._wait_for_key(api_name, request)
+        finally:
+            self._waiting[api_name] = max(0, self._waiting.get(api_name, 1) - 1)
+
+        if lease is not None:
+            await self._process_with_worker(request, lease)
 
     async def _wait_for_key(
         self, api_name: str, request: "ProxyRequest"
-    ) -> Optional[str]:
+    ) -> Optional["Lease"]:
         """
-        Wait until endpoint and key quota are available for a queued request.
+        Wait until the request's quota and a key are available.
+
+        Returns None after failing the request (expired, over quota) or when
+        the client has gone away.
 
         Event-driven rather than polled: every constraint has a computable
         deadline (rate-limit window, cool-down, lock TTL, client quota), so
-        the waiter sleeps exactly that long — and an explicit key release
+        the waiter sleeps exactly that long, and an explicit key release
         notifies the API's condition to wake it early. The condition shares
-        the traffic lock, so checking, granting, and releasing are serialized
-        and a release cannot slip between "no key free" and "start waiting".
+        the traffic lock, so checking, granting, and releasing are serialized.
 
-        Waiters wake in the order they began waiting (asyncio.Condition keeps
-        a FIFO of waiters), which matches the order workers claimed them from
-        the priority heap — so grants approximate (priority, arrival) order
-        instead of the old fixed-tick lottery.
+        asyncio.Condition wakes waiters in the order they began waiting, which
+        is the order workers claimed them from the priority heap, so grants
+        approximate (priority, arrival) order.
         """
+        api = request.settings
+        limited = request._rate_limited
         recorded_hit = False
-        logged_wait = False
         started_waiting = time.time()
         cond = self.control.get_wait_condition(api_name)
 
         def _wake_on_client_exit(_future) -> None:
-            # A timed-out or disconnected client cancels the future; wake the
-            # waiter now so the worker is freed immediately instead of holding
-            # a slot until its next timed wake-up.
+            # Free the worker now instead of at its next timed wake-up.
             self.control.notify_key_released(api_name)
 
         request.future.add_done_callback(_wake_on_client_exit)
         try:
             async with cond:
                 while True:
-                    proxy_wait = (
-                        await self._check_for_proxy_limit(api_name, request)
-                        if request._rate_limited
+                    client_wait = (
+                        self.control.time_to_client_ready(
+                            api_name, api, request.ip, request.user
+                        )
+                        if limited
                         else 0.0
                     )
-                    remaining = self.config.get_api_queue_expiry(api_name) - (
+                    remaining = api.queue.expiry_seconds - (
                         time.time() - request.added_at
                     )
-                    if proxy_wait > max(remaining, 0.0):
+                    if client_wait > max(remaining, 0.0):
                         if not request.future.done():
                             request.future.set_exception(
-                                ReachedMaxQuotaError(api_name, proxy_wait)
+                                ReachedMaxQuotaError(api_name, client_wait)
                             )
                         return None
 
-                    if proxy_wait <= 0:
-                        # The condition holds the traffic lock, so this is the
-                        # atomic check-and-grant.
-                        key, resource_wait = self.control.try_acquire_key(
-                            api_name, enforce_rate_limits=request._rate_limited
+                    lease, resource_wait = None, 0.0
+                    if client_wait <= 0:
+                        lease, resource_wait = self.control.try_acquire(
+                            api_name,
+                            api,
+                            rate_limited=limited,
+                            ip=request.ip,
+                            user=request.user,
                         )
-                    else:
-                        key, resource_wait = None, 0.0
+                    if lease is not None:
+                        waited = time.time() - started_waiting
+                        if recorded_hit:
+                            logger.debug(f"Acquired {api_name} key after {waited:.2f}s")
+                        return lease
 
-                    wait_time = max(proxy_wait, resource_wait)
-                    if key is not None and wait_time <= 0:
-                        if request._rate_limited:
-                            self.control.record_ip_request(api_name, request.ip)
-                            self.control.record_user_request(api_name, request.user)
-                        if logged_wait:
-                            logger.debug(
-                                f"Acquired {api_name} key after waiting "
-                                f"{time.time() - started_waiting:.2f}s"
-                            )
-                        return key
+                    wait_time = max(client_wait, resource_wait)
 
-                    # Count one rate-limit hit per request that has to wait,
-                    # not one per pass through this loop.
-                    if not recorded_hit and self.metrics_collector:
-                        self.metrics_collector.record_rate_limit_hit(api_name)
+                    # Once per waiting request, not once per pass.
+                    if not recorded_hit:
                         recorded_hit = True
+                        if self.metrics_collector:
+                            self.metrics_collector.record_rate_limit_hit(api_name)
+                        logger.debug(
+                            f"Waiting for {api_name} capacity: "
+                            f"~{wait_time:.2f}s until a key or quota frees"
+                        )
 
                     if request.future.done() or self._is_request_expired(request):
                         if not request.future.done():
@@ -244,15 +234,6 @@ class RequestQueue:
                                 )
                             )
                         return None
-
-                    if not logged_wait:
-                        # One line per waiting request, with the true wait —
-                        # not one per tick with a synthetic one.
-                        logger.debug(
-                            f"Waiting for {api_name} capacity: "
-                            f"~{wait_time:.2f}s until a key or quota frees"
-                        )
-                        logged_wait = True
 
                     timeout = min(
                         max(wait_time, 0.05),
@@ -269,235 +250,150 @@ class RequestQueue:
             request.future.remove_done_callback(_wake_on_client_exit)
 
     async def _process_with_worker(
-        self, api_name: str, request: "ProxyRequest"
+        self, request: "ProxyRequest", lease: "Lease"
     ) -> None:
-        """
-        Process a single request on the current worker.
-        """
-        # The client may have gone away while this request waited for a key;
-        # give the acquired resources back instead of burning upstream quota.
+        """Send one attempt upstream and settle the request or schedule a retry."""
+        # The client may have gone away while this request waited for a key.
         if request.future.done():
-            self._free_resources_on_failure(request, 0)
+            lease.release(refund=True)
+            return
+
+        request.api_key = lease.key
+        request.attempts += 1
+        attempt = asyncio.ensure_future(self._processor(request))
+        try:
+            # Stop waiting on the upstream as soon as the client is gone.
+            await asyncio.wait(
+                {attempt, request.future}, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            abandoned = not attempt.done()
+            if abandoned:
+                attempt.cancel()
+                lease.release(refund=True)
+        if abandoned:
             return
 
         try:
-            # Process the request
-            request.attempts += 1
-            started_at = time.time()
-            response = await self._processor(request)
-
-            if request.future.done():
-                self._free_resources_on_failure(request, 0)
-                await self._close_response(response)
-                return
-
-            # Release resources if response indicates failure
-            if response.status_code >= 400:
-                self._free_resources_on_failure(request, response.status_code)
-                self._block_key_for_status(request, response.status_code)
-
-            # If status code requires retry, handle it
-            if await self._handle_user_defined_retry(request, response.status_code):
-                await self._close_response(response)
-                return
-
-            if response.status_code < 400:
-                add_finalizer = getattr(response, "_nya_add_finalizer", None)
-                if add_finalizer:
-                    add_finalizer(
-                        lambda: self._finish_streaming_request(
-                            api_name, request.api_key, started_at
-                        )
-                    )
-                else:
-                    self._finish_streaming_request(
-                        api_name, request.api_key, started_at
-                    )
-
-            if not request.future.done():
-                request.future.set_result(response)
-
+            response = attempt.result()
         except Exception as e:
-            self._free_resources_on_failure(request, 500)
-
+            lease.release(refund=True)
             if not request.future.done():
                 request.future.set_exception(e)
+            return
 
-    def _free_resources_on_failure(
-        self, request: "ProxyRequest", status_code: int
+        if request.future.done():
+            lease.release(refund=True)
+            await self._discard(response)
+            return
+
+        status_code = response.status_code
+        if status_code >= 400:
+            lease.release(refund=True)
+            self._block_key_for_status(request, lease, status_code)
+            if self._should_retry(request, status_code):
+                lease.block_key(request.settings.retry.retry_after_seconds)
+                await self._discard(response)
+                self._schedule_retry(request)
+                return
+        elif isinstance(response, UpstreamStreamingResponse):
+            response.on_close(lease.complete)
+        else:
+            lease.complete()
+
+        request.future.set_result(response)
+
+    @staticmethod
+    def _block_key_for_status(
+        request: "ProxyRequest", lease: "Lease", status_code: int
     ) -> None:
-        """
-        Release resources if request is failed.
-        """
-        api_name = request.api_name
-
-        if request._rate_limited:
-            self.control.release_ip(api_name, request.ip)
-            self.control.release_user(api_name, request.user)
-            self.control.release_endpoint(api_name)
-        self.control.release_key(
-            api_name,
-            request.api_key,
-            refund_rate_limit=request._rate_limited,
-        )
-
-        logger.debug(
-            f"Released resources for {api_name} after status code {status_code}"
-        )
-
-    def _block_key_for_status(self, request: "ProxyRequest", status_code: int) -> None:
-        """Temporarily quarantine a key after a configured upstream failure."""
-        api_name = request.api_name
-        if not self.config.get_api_key_blocking_enabled(api_name):
+        """Quarantine the key after a configured upstream failure."""
+        blocking = request.settings.key_blocking
+        if not blocking.enabled or status_code not in blocking.status_codes:
             return
 
-        status_codes = self.config.get_api_key_blocking_status_codes(api_name)
-        if status_code not in status_codes:
-            return
-
-        duration = self.config.get_api_key_blocking_duration_seconds(api_name)
-        self.control.block_key(api_name, request.api_key, duration)
+        lease.block_key(blocking.duration_seconds)
+        # Named by its position in the configured list, so that no part of
+        # the credential reaches the log.
+        keys = request.settings.keys
         logger.info(
-            f"[Key Blocking] Quarantined key {mask_secret(request.api_key)} "
-            f"for {duration}s after upstream status {status_code}"
+            f"[Key Blocking] Quarantined {request.api_name} key "
+            f"{keys.index(lease.key) + 1} of {len(keys)} "
+            f"for {blocking.duration_seconds}s after upstream status {status_code}"
         )
 
-    async def _handle_user_defined_retry(
-        self, request: "ProxyRequest", status_code: int
-    ) -> bool:
+    @staticmethod
+    def _should_retry(request: "ProxyRequest", status_code: int) -> bool:
+        retry = request.settings.retry
+        return (
+            retry.enabled
+            and request.method.upper() in retry.retry_request_methods
+            and status_code in retry.retry_status_codes
+        )
+
+    def _schedule_retry(self, request: "ProxyRequest") -> None:
         """
-        Handle user-defined retry logic.
+        Re-queue the request after the retry delay, or fail it when out of
+        attempts.
+
+        The delay runs in its own task so the worker is free for other
+        traffic while the request waits.
         """
         api_name = request.api_name
-
-        # check whether retry is enabled for this API
-        retry_enabled = self.config.get_api_retry_enabled(api_name)
-
-        if not retry_enabled:
-            return False
-
-        # check if request method is in retry list
-        retry_methods = self.config.get_api_retry_request_methods(api_name)
-        retry_methods = [method.upper() for method in retry_methods]
-        if request.method.upper() not in retry_methods:
-            return False
-
-        # check if response status code is in retry list
-        retry_status_codes = self.config.get_api_retry_status_codes(api_name)
-        if status_code not in retry_status_codes:
-            return False
-
-        retry_delay = self.config.get_api_retry_after_seconds(api_name)
-        self.control.block_key(api_name, request.api_key, retry_delay)
-
-        logger.debug(
-            f"[Rate Limit] Marked key {mask_secret(request.api_key)} as exhausted for {retry_delay}s"
-        )
-
-        await self._handle_retry(request, retry_delay)
-        return True
-
-    async def _check_for_proxy_limit(self, api_name: str, request: "ProxyRequest"):
-        """
-        Wait for proxy resources to become available before processing.
-        """
-        # Check IP and user rate limit
-        ip_wait = self.control.time_to_ip_ready(api_name, request.ip)
-        user_wait = self.control.time_to_user_ready(api_name, request.user)
-
-        return max(ip_wait, user_wait)
-
-    async def _check_for_resource_limit(
-        self, api_name: str, *, enforce_rate_limits: bool = True
-    ) -> Tuple[Optional[str], float]:
-        """
-        One atomic attempt to acquire endpoint quota and a key.
-
-        Kept for compatibility with callers outside the wait loop; the loop
-        itself calls ``try_acquire_key`` directly while holding the wait
-        condition.
-        """
-        key, wait_time = await self.control.acquire_key(
-            api_name, enforce_rate_limits=enforce_rate_limits
-        )
-        if wait_time > 0:
-            return None, wait_time
-        return key, 0.0
-
-    async def _handle_retry(self, request: "ProxyRequest", retry_delay: float) -> None:
-        """
-        Handle retry logic for any type of failure.
-
-        The delayed re-enqueue is scheduled as a separate task so the worker
-        that processed this request is immediately free for other traffic —
-        sleeping in-line here would stall the whole per-API pipeline whenever
-        several requests are retrying at once.
-        """
-        api_name = request.api_name
-        max_retries = self.config.get_api_retry_attempts(api_name)
-        retry_delay = max(
-            retry_delay, self.config.get_api_retry_after_seconds(api_name)
-        )
+        retry = request.settings.retry
 
         if request.future.done():
             return
 
-        if request.attempts < max_retries:
-            logger.debug(
-                f"[Retry] for {api_name} after {retry_delay}s, [Attempt]: {request.attempts}/{max_retries}"
+        if request.attempts >= retry.attempts:
+            request.future.set_exception(
+                ReachedMaxRetriesError(api_name, retry.attempts)
             )
-            delay = random.uniform(0.8 * retry_delay, 1.6 * retry_delay)
-            task = asyncio.create_task(self._requeue_after_delay(request, delay))
-            self._retry_tasks[task] = request
-            task.add_done_callback(self._retry_tasks.pop)
-        else:
-            # Max retries reached, fail the request
-            request.future.set_exception(ReachedMaxRetriesError(api_name, max_retries))
+            return
+
+        delay = random.uniform(
+            0.8 * retry.retry_after_seconds, 1.6 * retry.retry_after_seconds
+        )
+        logger.debug(
+            f"[Retry] {api_name} in {delay:.2f}s, "
+            f"attempt {request.attempts}/{retry.attempts}"
+        )
+        task = asyncio.create_task(self._requeue_after_delay(request, delay))
+        self._retry_tasks[task] = request
+        task.add_done_callback(self._retry_tasks.pop)
 
     async def _requeue_after_delay(self, request: "ProxyRequest", delay: float) -> None:
-        """
-        Re-enqueue a retrying request with retry priority after a delay.
-        """
         if delay > 0:
             await asyncio.sleep(delay)
 
         if request.future.done():
             return
 
-        # Re-enqueue with high priority (1 = retry priority)
-        request.priority = 1
+        request.priority = 1  # retries go ahead of new requests
         await self._queues[request.api_name].put(request)
 
-    def _is_request_expired(self, request: "ProxyRequest") -> bool:
-        """
-        Check if request has expired.
-        """
-        expiry_seconds = self.config.get_api_queue_expiry(request.api_name)
+    @staticmethod
+    def _is_request_expired(request: "ProxyRequest") -> bool:
+        expiry_seconds = request.settings.queue.expiry_seconds
         return time.time() - request.added_at > expiry_seconds
 
+    @staticmethod
+    async def _discard(response: "Response") -> None:
+        """Close an upstream response that will not reach the client."""
+        if isinstance(response, UpstreamStreamingResponse):
+            await response.aclose()
+
     async def clear_queue(self, api_name: str) -> int:
-        """
-        Clear queue for an API.
-        """
+        """Fail every queued or retry-pending request of an API; returns the count."""
+        error = f"Request cancelled: queue cleared for {api_name}"
         count = 0
-        if api_name in self._queues:
-            queue = self._queues[api_name]
 
-            # Cancel all pending requests
-            while not queue.empty():
-                try:
-                    request = queue.get_nowait()
-                    if not request.future.done():
-                        request.future.set_exception(
-                            RuntimeError(
-                                f"Request cancelled: queue cleared for {api_name}"
-                            )
-                        )
-                    count += 1
-                except asyncio.QueueEmpty:
-                    break
-
-            logger.info(f"Cleared queue for {api_name}: {count} requests cancelled")
+        queue = self._queues.get(api_name)
+        while queue is not None and not queue.empty():
+            request = queue.get_nowait()
+            if not request.future.done():
+                request.future.set_exception(RuntimeError(error))
+            count += 1
 
         retry_tasks = [
             task
@@ -507,73 +403,37 @@ class RequestQueue:
         for task in retry_tasks:
             request = self._retry_tasks.get(task)
             if request and not request.future.done():
-                request.future.set_exception(
-                    RuntimeError(f"Request cancelled: queue cleared for {api_name}")
-                )
+                request.future.set_exception(RuntimeError(error))
                 count += 1
             task.cancel()
         if retry_tasks:
             await asyncio.gather(*retry_tasks, return_exceptions=True)
 
+        if count:
+            logger.info(f"Cleared queue for {api_name}: {count} requests cancelled")
         return count
 
     async def clear_all_queues(self) -> int:
-        """
-        Clear the queues of every API, returning the total cancelled count.
-        """
         total = 0
         for api_name in list(self._queues):
             total += await self.clear_queue(api_name)
         return total
 
-    def get_all_queue_sizes(self) -> Dict[str, int]:
-        """
-        Get queue sizes for all APIs.
-        """
+    def get_all_queue_sizes(self) -> dict[str, int]:
         return {api_name: queue.qsize() for api_name, queue in self._queues.items()}
 
-    def get_all_waiting_counts(self) -> Dict[str, int]:
-        """
-        Requests currently held by a worker while it waits for a key.
-
-        These left the priority queue when the worker claimed them, so they
-        are invisible to get_all_queue_sizes — yet they are exactly the
-        requests waiting hardest for upstream capacity.
-        """
+    def get_all_waiting_counts(self) -> dict[str, int]:
+        """Requests a worker is holding while it waits for a key or quota."""
         return {
             api_name: count for api_name, count in self._waiting.items() if count > 0
         }
 
-    def register_processor(
-        self, processor: Callable[["ProxyRequest"], Awaitable[Any]]
-    ) -> None:
-        """
-        Register the request processor.
-        """
-        self._processor = processor
-        logger.debug("Queue processor registered")
-
-    def _finish_streaming_request(
-        self, api_name: str, api_key: str, started_at: float
-    ) -> None:
-        """Release a successful request once its response body is complete."""
-        self.control.get_load_balancer(api_name).record_response_time(
-            api_key, time.time() - started_at
-        )
-        self.control.unlock_key(api_name, api_key)
-
-    @staticmethod
-    async def _close_response(response: "Response") -> None:
-        """Close a streaming upstream response that will not reach the client."""
-        close = getattr(response, "_nya_close", None)
-        if close:
-            await close()
-
     async def close(self) -> None:
-        """Cancel workers/retries and fail every pending request."""
+        """Fail every pending request and stop all workers and retries."""
         await self.clear_all_queues()
         tasks = [
             *(task for workers in self._worker_tasks.values() for task in workers),
+            *self._retiring,
             *self._retry_tasks.keys(),
         ]
         for task in tasks:
@@ -581,4 +441,5 @@ class RequestQueue:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._worker_tasks.clear()
+        self._retiring.clear()
         self._retry_tasks.clear()

@@ -1,9 +1,8 @@
 """
 Durable runtime state across restarts.
 
-Restarting is how NyaProxy applies a configuration change, so anything the
-gateway relies on to enforce quotas has to outlive the process. Without this,
-every edit (and every deploy, and every crash) would hand out a fresh burst
+Anything the gateway relies on to enforce quotas has to outlive the process.
+Without this, every deploy and every crash would hand out a fresh burst
 allowance and release every quarantined key.
 
 Only rate-limit windows and key cool-downs are stored. In-flight and queued
@@ -18,7 +17,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +36,7 @@ def state_key(name: str) -> str:
     return hashlib.sha256(name.encode("utf-8")).hexdigest()
 
 
-def save_state(path: Union[str, Path], payload: Dict[str, Any]) -> bool:
+def save_state(path: str | Path, payload: dict[str, Any]) -> bool:
     """
     Write ``payload`` atomically, returning whether it was persisted.
 
@@ -71,7 +70,7 @@ def save_state(path: Union[str, Path], payload: Dict[str, Any]) -> bool:
         return False
 
 
-def load_state(path: Union[str, Path]) -> Dict[str, Any]:
+def load_state(path: str | Path) -> dict[str, Any]:
     """
     Read state written by ``save_state``.
 
@@ -104,7 +103,7 @@ def load_state(path: Union[str, Path]) -> Dict[str, Any]:
     return {k: v for k, v in document.items() if k != "version"}
 
 
-def resolve_state_path(config_path: Optional[str]) -> Path:
+def resolve_state_path(config_path: str | None) -> Path:
     """
     Place the state file next to the configuration it belongs to.
 

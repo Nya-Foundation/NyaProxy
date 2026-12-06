@@ -1,10 +1,19 @@
+"""Relaying upstream responses: when to stream, and closing the upstream."""
+
 import asyncio
 
 import pytest
 from httpx import Headers
+from starlette.requests import ClientDisconnect
 
-from nya.core.streaming import detect_streaming_content, handle_streaming_response
-from tests.unit.core_helpers import FakeHttpxResponse
+from nya.core.streaming import (
+    UpstreamStreamingResponse,
+    apply_response_headers,
+    detect_streaming_content,
+)
+from tests.unit.core_helpers import FakeUpstream
+
+SCOPE = {"type": "http", "asgi": {"spec_version": "2.4"}}
 
 
 @pytest.mark.parametrize(
@@ -21,6 +30,7 @@ from tests.unit.core_helpers import FakeHttpxResponse
             },
             True,
         ),
+        ({"content-type": "video/mp4", "content-length": "10"}, False),
         ({"content-type": "text/plain", "content-length": "10"}, False),
     ],
 )
@@ -28,83 +38,100 @@ def test_detect_streaming_content(headers, expected):
     assert detect_streaming_content(Headers(headers)) is expected
 
 
-@pytest.mark.asyncio
-async def test_handle_streaming_response_yields_chunks_and_closes_context():
-    response = FakeHttpxResponse(
-        [b"data: one\n\n", b"", b"data: two\n\n"],
-        headers={
-            "content-type": "text/event-stream; charset=utf-8",
-            "content-length": "100",
-            "date": "today",
-        },
+async def never_disconnects():
+    await asyncio.Event().wait()
+
+
+async def test_body_is_relayed_then_the_upstream_is_closed_once():
+    upstream = FakeUpstream([b"a", b"", b"b"], headers={"content-type": "text/x; q=1"})
+    response = UpstreamStreamingResponse(upstream)
+    closed, sent = [], []
+    response.on_close(lambda: closed.append(True))
+
+    async def send(message):
+        sent.append(message)
+
+    await response(SCOPE, never_disconnects, send)
+    await response.aclose()
+
+    body = b"".join(m.get("body", b"") for m in sent if m["type"].endswith("body"))
+    headers = dict(sent[0]["headers"])
+    assert body == b"ab"
+    assert headers[b"content-type"] == b"text/x; q=1"
+    assert headers[b"x-accel-buffering"] == b"no"
+    assert upstream.closed and closed == [True]
+
+
+async def test_client_gone_before_the_body_still_closes_the_upstream():
+    upstream = FakeUpstream()
+    response = UpstreamStreamingResponse(upstream)
+    closed = []
+    response.on_close(lambda: closed.append(True))
+
+    async def send(message):
+        raise OSError("client disconnected")
+
+    with pytest.raises((OSError, ClientDisconnect)):
+        await response(SCOPE, never_disconnects, send)
+
+    assert upstream.closed and closed == [True]
+
+
+async def test_callbacks_run_even_when_closing_the_upstream_fails():
+    upstream = FakeUpstream()
+
+    async def broken_close():
+        raise RuntimeError("already broken")
+
+    upstream.aclose = broken_close
+    response = UpstreamStreamingResponse(upstream)
+    closed = []
+    response.on_close(lambda: 1 / 0)
+    response.on_close(lambda: closed.append(True))
+
+    with pytest.raises(RuntimeError, match="already broken"):
+        await response.aclose()
+
+    assert closed == [True]
+
+
+async def test_callbacks_run_when_closing_is_cancelled():
+    upstream = FakeUpstream()
+
+    async def hanging_close():
+        await asyncio.Event().wait()
+
+    upstream.aclose = hanging_close
+    response = UpstreamStreamingResponse(upstream)
+    closed = []
+    response.on_close(lambda: closed.append(True))
+
+    task = asyncio.create_task(response.aclose())
+    await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+    assert closed == [True]
+
+
+def test_response_headers_keep_duplicates_and_drop_hop_by_hop():
+    from starlette.responses import Response
+
+    response = Response(content=b"ok", media_type="text/plain")
+    upstream = Headers(
+        [
+            ("content-type", "text/plain"),
+            ("set-cookie", "a=1; Path=/"),
+            ("set-cookie", "b=2; Path=/"),
+            ("connection", "keep-alive, x-private"),
+            ("keep-alive", "timeout=5"),
+            ("x-private", "remove-me"),
+        ]
     )
 
-    streaming = await handle_streaming_response(response)
-    body = [chunk async for chunk in streaming.body_iterator]
+    apply_response_headers(response, upstream, streaming=False)
 
-    assert body == [b"data: one\n\n", b"data: two\n\n"]
-    assert response._stream_ctx is None
-    assert "content-length" not in streaming.headers
-    assert streaming.media_type == "text/event-stream"
-
-
-@pytest.mark.asyncio
-async def test_handle_streaming_response_logs_generator_errors_and_closes():
-    response = FakeHttpxResponse(
-        [],
-        headers={"content-type": "text/event-stream"},
-        fail=True,
-    )
-
-    streaming = await handle_streaming_response(response)
-    with pytest.raises(RuntimeError, match="stream failed"):
-        [chunk async for chunk in streaming.body_iterator]
-    assert response._stream_ctx is None
-
-
-@pytest.mark.asyncio
-async def test_finalizers_run_even_when_upstream_teardown_fails():
-    """
-    Finalizers release the upstream credential, and nothing else expires the
-    lock taken by `key_concurrency: false`. Closing an already-broken stream
-    can raise, so the release must not be skipped when it does.
-    """
-
-    class ExplodingCtx:
-        async def __aexit__(self, *exc_info):
-            raise RuntimeError("connection reset during teardown")
-
-    response = FakeHttpxResponse([b"data: one\n\n"])
-    response._stream_ctx = ExplodingCtx()
-
-    streaming = await handle_streaming_response(response)
-    released = []
-    streaming._nya_add_finalizer(lambda: released.append("key"))
-
-    with pytest.raises(RuntimeError):
-        async for _ in streaming.body_iterator:
-            pass
-
-    assert released == ["key"]
-
-
-@pytest.mark.asyncio
-async def test_finalizers_run_when_teardown_is_cancelled():
-    """A request timeout cancels the task, interrupting awaits in teardown."""
-
-    class CancellingCtx:
-        async def __aexit__(self, *exc_info):
-            raise asyncio.CancelledError()
-
-    response = FakeHttpxResponse([b"data: one\n\n"])
-    response._stream_ctx = CancellingCtx()
-
-    streaming = await handle_streaming_response(response)
-    released = []
-    streaming._nya_add_finalizer(lambda: released.append("key"))
-
-    with pytest.raises(asyncio.CancelledError):
-        async for _ in streaming.body_iterator:
-            pass
-
-    assert released == ["key"]
+    names = [name for name, _ in response.raw_headers]
+    assert names.count(b"set-cookie") == 2
+    assert names.count(b"content-length") == 1
+    assert not {b"connection", b"keep-alive", b"x-private"} & set(names)

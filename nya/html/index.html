@@ -18,7 +18,7 @@
       })();
     </script>
   </head>
-  <body data-control="{{ enable_control }}">
+  <body>
     <a class="skip-link" href="#main">Skip to content</a>
 
     <header class="app-header">
@@ -181,7 +181,7 @@
               <kbd>/</kbd>
             </label>
             <span class="confirm-group">
-              <button id="reset-metrics-btn" class="ghost-btn ghost-danger" type="button" style="display: {{ enable_control }}">Reset metrics</button>
+              <button id="reset-metrics-btn" class="ghost-btn ghost-danger" type="button">Reset metrics</button>
               <button id="reset-metrics-cancel" class="ghost-btn ghost-cancel" type="button" hidden aria-label="Cancel reset metrics">Cancel</button>
             </span>
           </div>
@@ -221,7 +221,7 @@
             <span id="ms-queues" class="micro-status" hidden><span class="dot dot-warn" aria-hidden="true"></span></span>
             <div class="section-controls">
               <span class="confirm-group">
-                <button id="clear-all-queues-btn" class="ghost-btn ghost-warn" type="button" style="display: {{ enable_control }}">Clear all</button>
+                <button id="clear-all-queues-btn" class="ghost-btn ghost-warn" type="button">Clear all</button>
                 <button id="clear-all-queues-cancel" class="ghost-btn ghost-cancel" type="button" hidden aria-label="Cancel clear all queues">Cancel</button>
               </span>
             </div>

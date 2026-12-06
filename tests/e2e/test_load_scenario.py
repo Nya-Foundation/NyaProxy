@@ -108,7 +108,7 @@ def test_burst_of_200_on_five_shared_exclusive_keys(proxy_server, upstream_serve
     tolerance = 0.3
     for key in KEYS:
         key_hits = sorted((r for r in hits if r["key"] == key), key=lambda r: r["at"])
-        for prev, nxt in zip(key_hits, key_hits[1:]):
+        for prev, nxt in zip(key_hits, key_hits[1:], strict=False):
             if prev["status"] == 200:
                 gap = nxt["at"] - prev["at"]
                 assert gap >= WINDOW_SECONDS - tolerance, (
@@ -123,7 +123,7 @@ def test_burst_of_200_on_five_shared_exclusive_keys(proxy_server, upstream_serve
         key_served = sorted(
             (r for r in served if r["key"] == key), key=lambda r: r["at"]
         )
-        for prev, nxt in zip(key_served, key_served[1:]):
+        for prev, nxt in zip(key_served, key_served[1:], strict=False):
             assert nxt["at"] >= prev["done_at"] - 0.1, (
                 f"{key}: a second request arrived while one was in flight — "
                 "exclusive key served concurrently"

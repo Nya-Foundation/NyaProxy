@@ -1,0 +1,15 @@
+services:
+  nyaproxy:
+    image: k3scat/nya-proxy:latest
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      # A directory, not config.yaml itself: saving from the config UI renames
+      # a new file over the old one, which fails on a bind-mounted file.
+      # Put config.yaml here with server.api_key set before starting. NyaProxy
+      # also keeps .nya_state.json here, so quotas survive a restart.
+      - ./data:/app
+    # The image's own user cannot write a directory you own, so run as you.
+    user: "${UID:-1000}:${GID:-1000}"

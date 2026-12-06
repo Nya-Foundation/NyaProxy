@@ -3,7 +3,6 @@ from fastapi import FastAPI, Request
 from starlette.testclient import TestClient
 
 from nya.common.exceptions import (
-    APIKeyNotConfiguredError,
     ConfigurationError,
     MissingAPIKeyError,
     NyaProxyStatus,
@@ -44,11 +43,6 @@ from nya.common.models import ProxyRequest
             lambda: RequestExpiredError("mock", 1.25),
             "expired after waiting 1.2s",
             {"api_name": "mock", "wait_time": 1.25},
-        ),
-        (
-            lambda: APIKeyNotConfiguredError("mock"),
-            "No API key found",
-            {"api_name": "mock"},
         ),
         (
             lambda: MissingAPIKeyError("mock"),

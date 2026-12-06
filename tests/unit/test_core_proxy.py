@@ -4,7 +4,6 @@ import pytest
 from starlette.responses import Response
 
 from nya.common.exceptions import (
-    APIKeyNotConfiguredError,
     QueueFullError,
     ReachedMaxQuotaError,
     ReachedMaxRetriesError,
@@ -48,7 +47,7 @@ async def test_proxy_core_handles_direct_queue_and_error_paths(monkeypatch):
         return future
 
     core.request_queue.enqueue_request = raise_timeout
-    monkeypatch.setattr(config, "get_api_default_timeout", lambda api_name=None: 0.001)
+    config.timeout = 0.001
     assert (await core.handle_request(make_request())).status_code == 504
 
 
@@ -60,7 +59,6 @@ async def test_proxy_core_maps_known_exceptions_to_responses():
     for exc, expected in [
         (ReachedMaxRetriesError("mock", 2), 429),
         (ReachedMaxQuotaError("mock", 3), 429),
-        (APIKeyNotConfiguredError("mock"), 500),
         (RuntimeError("boom"), 500),
     ]:
 
@@ -92,4 +90,4 @@ async def test_rate_limit_exempt_requests_keep_retry_and_load_balancing(monkeypa
     assert (await core.handle_request(make_request())).status_code == 200
     assert (await core.handle_request(make_request())).status_code == 200
     assert seen_keys == ["key-a", "key-b", "key-a"]
-    await core.request_executor.close()
+    await core.close()

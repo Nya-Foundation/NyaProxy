@@ -2,15 +2,13 @@
 Custom exceptions for NyaProxy.
 """
 
-from typing import List, Union
-
 
 class NyaProxyStatus(Exception):
     """
     Base exception class for all NyaProxy status.
     """
 
-    def __init__(self, message: str = None):
+    def __init__(self, message: str | None = None):
         self.message = message or "An event occurred in NyaProxy"
         super().__init__(self.message)
 
@@ -20,7 +18,7 @@ class ConfigurationError(NyaProxyStatus):
     Exception raised for configuration errors.
     """
 
-    def __init__(self, errors: Union[str, List[str]]):
+    def __init__(self, errors: str | list[str]):
         if isinstance(errors, str):
             errors = [errors]
         super().__init__(f"NyaProxy configuration error: {'; '.join(errors)}")
@@ -62,16 +60,6 @@ class RequestExpiredError(NyaProxyStatus):
         )
 
 
-class APIKeyNotConfiguredError(NyaProxyStatus):
-    """
-    Exception raised when there is no API key found in the configuration.
-    """
-
-    def __init__(self, api_name: str):
-        self.api_name = api_name
-        super().__init__(f"NyaProxy: No API key found for {api_name}")
-
-
 class MissingAPIKeyError(NyaProxyStatus):
     """
     Exception raised when an API key is missing for a request being processed.
@@ -100,7 +88,7 @@ class ReachedMaxQuotaError(NyaProxyStatus):
     Exception raised when the available quota for an API is exhausted.
     """
 
-    def __init__(self, api_name: str, wait_time: float = None):
+    def __init__(self, api_name: str, wait_time: float | None = None):
         self.api_name = api_name
         self.wait_time = wait_time
         super().__init__(

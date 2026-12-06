@@ -1,17 +1,50 @@
 """
-Authentication module for NyaProxy.
-Provides authentication mechanisms and middleware.
+Authentication for NyaProxy: API keys, browser sessions, and the middleware
+that enforces them on HTTP requests and WebSocket handshakes.
 """
 
 import hmac
 import importlib.resources
 import json
-from typing import TYPE_CHECKING, List, Optional
-from urllib.parse import unquote
+import secrets
+import time
+from typing import TYPE_CHECKING, Optional
 
-from fastapi import Request
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from ..common.constants import SESSION_COOKIE
+
+SESSION_TTL_SECONDS = 7200
+
+
+class SessionStore:
+    """
+    Browser sessions for the admin surfaces.
+
+    The cookie holds a random token, never the master key, so the key is not
+    kept anywhere a script in the page could read it. Sessions live in memory
+    and end when the process restarts.
+    """
+
+    def __init__(self, ttl: float = SESSION_TTL_SECONDS):
+        self.ttl = ttl
+        self._expiry: dict[str, float] = {}
+
+    def create(self) -> str:
+        now = time.monotonic()
+        self._expiry = {t: exp for t, exp in self._expiry.items() if exp > now}
+        token = secrets.token_urlsafe(32)
+        self._expiry[token] = now + self.ttl
+        return token
+
+    def is_valid(self, token: str | None) -> bool:
+        return token is not None and self._expiry.get(token, 0.0) > time.monotonic()
+
+    def clear(self) -> None:
+        self._expiry.clear()
+
 
 if TYPE_CHECKING:
     from nya.config import ConfigManager  # pragma: no cover
@@ -30,14 +63,15 @@ class AuthManager:
             config: The configuration manager instance
         """
         self.config = config
+        self.sessions = SessionStore()
 
     def get_api_key(self):
         """
         Get the configured API key
         """
-        return self.config.get_api_key()
+        return self.config.settings.server.api_key
 
-    def usable_keys(self) -> List[str]:
+    def usable_keys(self) -> list[str]:
         """
         Configured keys that can actually authenticate, in configured order.
 
@@ -58,7 +92,7 @@ class AuthManager:
             if isinstance(entry, str) and entry.strip()
         ]
 
-    def master_key(self) -> Optional[str]:
+    def master_key(self) -> str | None:
         """
         The single credential allowed on the admin surfaces.
 
@@ -135,40 +169,24 @@ class AuthManager:
         except TypeError:
             return False
 
-    def verify_session_cookie(self, request: Request):
+    def login(self, key: str) -> str | None:
+        """Start a session for the master key; None when the key is wrong."""
+        if self.is_auth_disabled() or not self.verify_api_key(key, verify_master=True):
+            return None
+        return self.sessions.create()
+
+    def verify_session_cookie(self, request: HTTPConnection) -> bool:
+        return self.sessions.is_valid(request.cookies.get(SESSION_COOKIE))
+
+    def verify_api_key_header(
+        self, request: HTTPConnection, verify_master: bool = False
+    ) -> bool:
         """
-        Verify if the session cookie contains a valid API key.
+        Check the ``Authorization`` header.
 
         Args:
-            request: The FastAPI request
-
-        Returns:
-            bool: True if valid, False otherwise
-        """
-
-        # Get API key from session cookie. The login page URI-encodes the
-        # value so keys containing ';', ',' or non-ASCII survive the cookie
-        # grammar — decode before comparing.
-        cookie_key = request.cookies.get("nyaproxy_api_key", "")
-
-        # Trim any whitespace that might be added by some browsers
-        cookie_key = unquote(cookie_key).strip() if cookie_key else ""
-
-        # Verify the cookie key against the configured master key only
-        return self.verify_api_key(cookie_key, verify_master=True)
-
-    def verify_api_key_header(self, request: Request, verify_master: bool = False):
-        """
-        Verify the API key from the Authorization header.
-
-        Args:
-            request: The FastAPI request
-            verify_master: If True, only the master key is accepted. Admin
-                surfaces (dashboard, config UI) pass True; proxy traffic
-                accepts any configured key.
-
-        Returns:
-            bool: True if valid, False otherwise
+            verify_master: Accept only the master key, as the admin surfaces
+                require. Proxy traffic accepts any configured key.
         """
         api_key = request.headers.get("Authorization", "")
         if api_key.startswith("Bearer "):
@@ -177,100 +195,96 @@ class AuthManager:
         return self.verify_api_key(api_key, verify_master=verify_master)
 
 
-class AuthMiddleware(BaseHTTPMiddleware):
+#: Reachable without credentials: liveness, and signing in.
+PUBLIC_PATHS = ("/", "/health", "/login")
+
+#: Assets the sign-in page needs before the user has a session.
+PUBLIC_ASSET_SUFFIXES = (
+    "/dashboard/static/logo.svg",
+    "/dashboard/favicon.ico",
+    "/dashboard/static/fonts/SpaceGrotesk-var.woff2",
+)
+
+ADMIN_PREFIXES = ("/dashboard", "/config")
+
+
+class AuthMiddleware:
     """
-    Authentication middleware for FastAPI applications
+    Enforces authentication on every HTTP request and WebSocket handshake,
+    including those to mounted applications.
+
+    Pure ASGI rather than ``BaseHTTPMiddleware``, which never sees WebSocket
+    connections: the config editor streams the full configuration, upstream
+    keys included, over one.
     """
 
-    def __init__(self, app, auth: AuthManager):
-        super().__init__(app)
+    def __init__(self, app: ASGIApp, auth: AuthManager):
+        self.app = app
         self.auth = auth
 
-    async def dispatch(self, request: Request, call_next):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
 
-        # Browsers need unauthenticated CORS preflight, but an ordinary
-        # OPTIONS request is a proxy request and must follow normal auth.
-        is_cors_preflight = (
-            request.method == "OPTIONS"
-            and "origin" in request.headers
-            and "access-control-request-method" in request.headers
-        )
-        if is_cors_preflight:
-            return await call_next(request)
-
-        # Skip auth for specific paths if needed
-        excluded_paths = [
-            "/",
-            "/health",
-            "/info",
-            "/metrics",
-            "/docs",
-            "/redoc",
-            "/openapi.json",
-        ]
-        # Public assets the pre-auth login page needs; suffix match so they
-        # stay reachable behind any reverse-proxy path prefix.
-        excluded_asset_suffixes = (
-            "/dashboard/static/logo.svg",
-            "/dashboard/favicon.ico",
-            "/dashboard/static/fonts/SpaceGrotesk-var.woff2",
-        )
-        if request.url.path in excluded_paths or request.url.path.endswith(
-            excluded_asset_suffixes
-        ):
-            return await call_next(request)
-
-        if self.auth.is_auth_disabled():
-            return await call_next(request)
-
-        # The dashboard and the config UI are administrative surfaces: only the
-        # master key reaches them. Every other path is proxy traffic, which any
-        # configured key may use.
+        request = HTTPConnection(scope)
         is_admin_surface = self._is_admin_surface(request)
 
-        # First, check for valid session cookie (master key only)
-        if self.auth.verify_session_cookie(request):
-            return await call_next(request)
-
-        # Then, check for valid Authorization header
-        if self.auth.verify_api_key_header(request, verify_master=is_admin_surface):
-            return await call_next(request)
-
-        # For dashboard and config paths, redirect to login page
-        if is_admin_surface:
-            return self._generate_login_page(request)
-
-        # For API and other paths, return JSON error
-        return JSONResponse(
-            status_code=403,
-            content={"error": "Unauthorized: NyaProxy - Invalid API key"},
-        )
+        if self._is_allowed(request, is_admin_surface):
+            await self.app(scope, receive, send)
+        elif scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+        elif is_admin_surface:
+            await self._login_page(request)(scope, receive, send)
+        else:
+            response = JSONResponse(
+                status_code=403,
+                content={"error": "Unauthorized: NyaProxy - Invalid API key"},
+            )
+            await response(scope, receive, send)
 
     @staticmethod
-    def _is_admin_surface(request: Request) -> bool:
-        """
-        True for the dashboard and config UI, which require the master key.
-
-        The mount prefix is stripped first so the check still holds when the
-        app is served under a reverse-proxy path prefix.
-        """
+    def _path(request: HTTPConnection) -> str:
+        """The request path without a reverse-proxy mount prefix."""
         path = request.url.path
         root_path = request.scope.get("root_path", "")
         if root_path and path.startswith(root_path):
             path = path[len(root_path) :] or "/"
+        return path
 
+    @classmethod
+    def _is_admin_surface(cls, request: HTTPConnection) -> bool:
+        """True for the dashboard and config UI, which require the master key."""
+        path = cls._path(request)
         return any(
-            path == prefix or path.startswith(f"{prefix}/")
-            for prefix in ("/dashboard", "/config")
+            path == prefix or path.startswith(f"{prefix}/") for prefix in ADMIN_PREFIXES
         )
 
-    def _generate_login_page(self, request: Request):
-        """
-        Generate a login page for the dashboard or config app
-        """
-        return_path = request.url.path
+    def _is_allowed(self, request: HTTPConnection, is_admin_surface: bool) -> bool:
+        # Browsers send CORS preflight without credentials. Any other OPTIONS
+        # request is proxy traffic and is authenticated like the rest.
+        if (
+            request.scope.get("method") == "OPTIONS"
+            and "origin" in request.headers
+            and "access-control-request-method" in request.headers
+        ):
+            return True
 
-        # load the login HTML template using importlib.resources
+        path = self._path(request)
+        if path in PUBLIC_PATHS or path.endswith(PUBLIC_ASSET_SUFFIXES):
+            return True
+
+        if self.auth.is_auth_disabled():
+            return True
+
+        # A session always belongs to the master key. Otherwise the admin
+        # surfaces need the master key and proxy traffic any configured key.
+        return self.auth.verify_session_cookie(
+            request
+        ) or self.auth.verify_api_key_header(request, verify_master=is_admin_surface)
+
+    @staticmethod
+    def _login_page(request: HTTPConnection):
         try:
             template_path = importlib.resources.files("nya") / "html" / "login.html"
             with template_path.open("r") as f:
@@ -281,16 +295,17 @@ class AuthMiddleware(BaseHTTPMiddleware):
                 content={"error": "Internal server error: Login page unavailable"},
             )
 
-        # The template quotes the placeholder ("{{ return_path }}") inside JS
-        # string literals; substitute a JSON-escaped literal so a crafted
-        # percent-encoded path cannot break out of the string (reflected XSS).
-        # \u-escape <> as well so '</script>' cannot terminate the block.
-        safe_return_path = (
-            json.dumps(return_path).replace("<", "\\u003c").replace(">", "\\u003e")
-        )
-        asset_root = request.scope.get("root_path", "") + "/dashboard"
-        html_content = html_content.replace(
-            '"{{ return_path }}"', safe_return_path
-        ).replace("{{ asset_root }}", asset_root)
+        # The template quotes these placeholders inside JS string literals;
+        # substitute JSON-escaped literals so a crafted percent-encoded path
+        # cannot break out of the string (reflected XSS). <> are \u-escaped
+        # too so '</script>' cannot terminate the block.
+        def js_literal(value: str) -> str:
+            return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e")
 
+        root_path = request.scope.get("root_path", "")
+        html_content = (
+            html_content.replace('"{{ return_path }}"', js_literal(request.url.path))
+            .replace('"{{ login_url }}"', js_literal(root_path + "/login"))
+            .replace("{{ asset_root }}", root_path + "/dashboard")
+        )
         return HTMLResponse(content=html_content, status_code=401)

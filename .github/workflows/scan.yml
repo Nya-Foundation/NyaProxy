@@ -2,7 +2,7 @@ name: Dependency and Code Scan
 
 on:
   push:
-    branches: [main, staging, dev]
+    branches: [main]
     paths:
       - 'nya/**'
       - 'pyproject.toml'
@@ -10,7 +10,6 @@ on:
       - 'Dockerfile'
       - '.github/workflows/scan.yml'
   pull_request:
-    branches: [main, staging, dev]
     paths:
       - 'nya/**'
       - 'pyproject.toml'
@@ -34,27 +33,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Review dependency changes
-        uses: actions/dependency-review-action@v4
+        uses: actions/dependency-review-action@v5.0.1
         with:
           fail-on-severity: high
-          allow-licenses: MIT, Apache-2.0, BSD-3-Clause, ISC, 0BSD, Python-2.0
+          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Python-2.0, MPL-2.0
 
   codeql:
     name: CodeQL
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: python
 
       - name: Analyze
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
         with:
           category: /language:python

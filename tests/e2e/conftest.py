@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import os
 import random
@@ -7,8 +8,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +18,6 @@ import pytest
 import uvicorn
 from fastapi import FastAPI, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
-
-import nya
 
 PROXY_KEY = "test-proxy-key"
 UPSTREAM_KEYS = ("key-a", "key-b", "key-c")
@@ -42,6 +41,25 @@ def wait_for_http(url: str, headers: dict[str, str] | None = None) -> None:
             last_error = exc
         time.sleep(0.05)
     raise RuntimeError(f"Timed out waiting for {url}: {last_error}")
+
+
+@contextlib.contextmanager
+def serve(app: FastAPI) -> Iterator[str]:
+    """Run an app on a free loopback port for the block; yields its URL."""
+    port = get_free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"
+        )
+    )
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    wait_for_http(f"http://127.0.0.1:{port}/health")
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
 
 
 @dataclass
@@ -79,7 +97,6 @@ class UpstreamState:
 def upstream_server():
     state = UpstreamState()
     app = FastAPI()
-    port = get_free_port()
 
     @app.api_route(
         "/{path:path}",
@@ -170,22 +187,8 @@ def upstream_server():
             content={"key": key, "path": f"/{path}", "status": status},
         )
 
-    config = uvicorn.Config(
-        app,
-        host="127.0.0.1",
-        port=port,
-        log_level="warning",
-        lifespan="off",
-    )
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    wait_for_http(f"http://127.0.0.1:{port}/health")
-
-    yield f"http://127.0.0.1:{port}", state
-
-    server.should_exit = True
-    thread.join(timeout=5)
+    with serve(app) as url:
+        yield url, state
 
 
 @pytest.fixture
@@ -198,6 +201,7 @@ def proxy_server(tmp_path: Path, upstream_server):
         load_balancing_strategy: str = "round_robin",
         key_concurrency: bool = True,
         key_rate_limit: str = "1000/m",
+        key_rate_limits: tuple[str, ...] = (),
         endpoint_rate_limit: str = "1000/m",
         ip_rate_limit: str = "1000/m",
         user_rate_limit: str = "1000/m",
@@ -228,6 +232,11 @@ def proxy_server(tmp_path: Path, upstream_server):
         port = get_free_port()
         config_path = tmp_path / f"nyaproxy-{port}.yaml"
         log_path = tmp_path / f"nyaproxy-{port}.log"
+        extra_key_rate_limits = ""
+        if key_rate_limits:
+            extra_key_rate_limits = "    key_rate_limits:\n" + "".join(
+                f'      - "{limit}"\n' for limit in key_rate_limits
+            )
         config_path.write_text(
             f"""
 server:
@@ -262,7 +271,7 @@ default_settings:
     enabled: {str(rate_limit_enabled).lower()}
     endpoint_rate_limit: "{endpoint_rate_limit}"
     key_rate_limit: "{key_rate_limit}"
-    ip_rate_limit: "{ip_rate_limit}"
+{extra_key_rate_limits}    ip_rate_limit: "{ip_rate_limit}"
     user_rate_limit: "{user_rate_limit}"
     rate_limit_paths:
       - "*"
@@ -298,17 +307,16 @@ apis:
             encoding="utf-8",
         )
 
-        schema_path = resources.files(nya) / "schema.json"
         code = """
 import sys
 import uvicorn
 from nya.server.app import NyaProxyApp
 
-app = NyaProxyApp(config_path=sys.argv[1], schema_path=sys.argv[2]).app
+app = NyaProxyApp(config_path=sys.argv[1]).app
 uvicorn.run(
     app,
     host="127.0.0.1",
-    port=int(sys.argv[3]),
+    port=int(sys.argv[2]),
     log_level="warning",
     server_header=False,
     proxy_headers=False,
@@ -317,7 +325,7 @@ uvicorn.run(
         env = os.environ.copy()
         env["PYTHONPATH"] = os.getcwd()
         process = subprocess.Popen(
-            [sys.executable, "-c", code, str(config_path), str(schema_path), str(port)],
+            [sys.executable, "-c", code, str(config_path), str(port)],
             cwd=os.getcwd(),
             env=env,
             stdout=subprocess.PIPE,
@@ -325,7 +333,7 @@ uvicorn.run(
             text=True,
         )
         processes.append(process)
-        wait_for_http(f"http://127.0.0.1:{port}/info")
+        wait_for_http(f"http://127.0.0.1:{port}/health")
         return f"http://127.0.0.1:{port}"
 
     yield start_proxy

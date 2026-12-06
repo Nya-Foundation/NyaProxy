@@ -1,27 +1,55 @@
 """Shared fakes and helpers for the nya/core unit test modules."""
 
 from httpx import Headers
+from pydantic import BaseModel
 from starlette.datastructures import URL
 
 from nya.common.models import ProxyRequest
+from nya.config.settings import (
+    ApiSettings,
+    BodySubstitutionSettings,
+    PolicySettings,
+    ServerSettings,
+    Settings,
+)
+
+
+def construct(model_cls, data):
+    """Build a settings model from nested dicts without validating values,
+    so tests can use limits the schema would reject (sub-second expiries)."""
+    values = {}
+    for name, value in data.items():
+        annotation = model_cls.model_fields[name].annotation
+        if isinstance(value, dict) and isinstance(annotation, type):
+            if issubclass(annotation, BaseModel):
+                value = construct(annotation, value)
+        values[name] = value
+    return model_cls.model_construct(**values)
 
 
 class CoreConfig:
+    """ConfigManager stand-in. Attributes may be changed at any time; the
+    settings are rebuilt from them on every access."""
+
+    api_name = "mock"
+
     def __init__(self):
-        self.apis = {
-            "mock": {
-                "endpoint": "https://upstream.test",
-                "aliases": ["alias"],
-            }
-        }
+        self.endpoint = "https://upstream.test"
+        self.aliases = ["alias"]
         self.api_keys = ["master", "secondary"]
+        self.key_variable = "api_key"
         self.keys = ["key-a", "key-b"]
+        self.variables = {"region": ["us"]}
         self.allowed_enabled = True
         self.allowed_mode = "whitelist"
         self.allowed_paths = ["/v1/*"]
         self.allowed_methods = ["GET", "POST"]
         self.rate_limit_enabled = True
         self.rate_limit_paths = ["*"]
+        self.key_rate_limits = ["1/s"]
+        self.endpoint_rate_limit = "0"
+        self.ip_rate_limit = "0"
+        self.user_rate_limit = "0"
         self.retry_enabled = False
         self.retry_methods = ["GET"]
         self.retry_status_codes = [429]
@@ -31,129 +59,112 @@ class CoreConfig:
         self.key_blocking_status_codes = [403]
         self.key_blocking_duration = 300
         self.key_concurrency = True
+        self.strategy = "round_robin"
+        self.key_weights = []
         self.random_delay = 0
         self.body_substitution_enabled = False
         self.body_rules = []
         self.headers = {"Authorization": "Bearer ${{api_key}}"}
         self.proxy_enabled = False
+        self.trusted_proxies = []
         self.queue_size = 10
         self.queue_expiry = 2
         self.max_workers = 1
+        self.timeout = 5
+        self.server_timeout = 10
 
-    def get_apis(self):
-        return self.apis
+    @property
+    def settings(self) -> Settings:
+        api = construct(
+            ApiSettings,
+            {
+                "name": self.api_name,
+                "endpoint": self.endpoint,
+                "aliases": self.aliases,
+                "headers": self.headers,
+                "variables": {**self.variables, self.key_variable: self.keys},
+                "key_variable": self.key_variable,
+                "key_concurrency": self.key_concurrency,
+                "randomness": self.random_delay,
+                "load_balancing_strategy": self.strategy,
+                "key_weights": self.key_weights,
+                "allowed_methods": self.allowed_methods,
+                "allowed_paths": {
+                    "enabled": self.allowed_enabled,
+                    "mode": self.allowed_mode,
+                    "paths": self.allowed_paths,
+                },
+                "queue": {
+                    "max_size": self.queue_size,
+                    "max_workers": self.max_workers,
+                    "expiry_seconds": self.queue_expiry,
+                },
+                "rate_limit": {
+                    "enabled": self.rate_limit_enabled,
+                    "endpoint_rate_limit": self.endpoint_rate_limit,
+                    "key_rate_limits": self.key_rate_limits,
+                    "ip_rate_limit": self.ip_rate_limit,
+                    "user_rate_limit": self.user_rate_limit,
+                    "rate_limit_paths": self.rate_limit_paths,
+                },
+                "retry": {
+                    "enabled": self.retry_enabled,
+                    "attempts": self.retry_attempts,
+                    "retry_after_seconds": self.retry_after,
+                    "retry_status_codes": self.retry_status_codes,
+                    "retry_request_methods": self.retry_methods,
+                },
+                "key_blocking": {
+                    "enabled": self.key_blocking_enabled,
+                    "status_codes": self.key_blocking_status_codes,
+                    "duration_seconds": self.key_blocking_duration,
+                },
+                "timeouts": {"request_timeout_seconds": self.timeout},
+                "request_body_substitution": BodySubstitutionSettings(
+                    enabled=self.body_substitution_enabled, rules=self.body_rules
+                ),
+            },
+        )
+        server = construct(
+            ServerSettings,
+            {
+                "api_key": self.api_keys,
+                "trusted_proxies": self.trusted_proxies,
+                "proxy": {
+                    "enabled": self.proxy_enabled,
+                    "address": "http://proxy.test",
+                },
+                "timeouts": {"request_timeout_seconds": self.server_timeout},
+            },
+        )
+        return Settings.model_construct(
+            server=server,
+            default_settings=PolicySettings(),
+            apis={self.api_name: api},
+        )
 
-    def get_api_aliases(self, api_name):
-        return self.apis[api_name].get("aliases", [])
+    def api(self, api_name):
+        """Every API name resolves to the one configured API."""
+        return self.settings.apis[self.api_name]
 
-    def get_api_endpoint(self, api_name):
-        return self.apis[api_name]["endpoint"]
 
-    def get_api_allowed_paths_enabled(self, api_name):
-        return self.allowed_enabled
+class _LiveSettings:
+    """Resolves against the fake config on every read, so a test can change
+    the config after the request was bound."""
 
-    def get_api_allowed_methods(self, api_name):
-        return self.allowed_methods
+    def __init__(self, config):
+        self._config = config
 
-    def get_api_allowed_paths(self, api_name):
-        return self.allowed_paths
+    def __getattr__(self, name):
+        return getattr(self._config.api(self._config.api_name), name)
 
-    def get_api_allowed_paths_mode(self, api_name):
-        return self.allowed_mode
 
-    def get_api_rate_limit_enabled(self, api_name):
-        return self.rate_limit_enabled
-
-    def get_api_rate_limit_paths(self, api_name):
-        return self.rate_limit_paths
-
-    def get_api_key(self):
-        return self.api_keys
-
-    def get_api_key_variable(self, api_name):
-        return "api_key"
-
-    def get_api_custom_headers(self, api_name):
-        return self.headers
-
-    def get_api_variable_values(self, api_name, variable_name):
-        if variable_name == "api_key":
-            return self.keys
-        if variable_name == "region":
-            return ["us"]
-        return []
-
-    def get_api_request_subst_rules(self, api_name):
-        return self.body_rules if self.body_substitution_enabled else []
-
-    def get_api_load_balancing_strategy(self, api_name):
-        return "round_robin"
-
-    def get_api_key_weights(self, api_name):
-        return []
-
-    def get_api_key_rate_limit(self, api_name):
-        return "1/s"
-
-    def get_api_endpoint_rate_limit(self, api_name):
-        return "0"
-
-    def get_api_ip_rate_limit(self, api_name):
-        return "0"
-
-    def get_api_user_rate_limit(self, api_name):
-        return "0"
-
-    def get_api_key_concurrency(self, api_name):
-        return self.key_concurrency
-
-    def get_api_queue_size(self, api_name):
-        return self.queue_size
-
-    def get_api_max_workers(self, api_name):
-        return self.max_workers
-
-    def get_api_queue_expiry(self, api_name):
-        return self.queue_expiry
-
-    def get_api_retry_enabled(self, api_name):
-        return self.retry_enabled
-
-    def get_api_retry_request_methods(self, api_name):
-        return self.retry_methods
-
-    def get_api_retry_status_codes(self, api_name):
-        return self.retry_status_codes
-
-    def get_api_retry_after_seconds(self, api_name):
-        return self.retry_after
-
-    def get_api_retry_attempts(self, api_name):
-        return self.retry_attempts
-
-    def get_api_key_blocking_enabled(self, api_name):
-        return self.key_blocking_enabled
-
-    def get_api_key_blocking_status_codes(self, api_name):
-        return self.key_blocking_status_codes
-
-    def get_api_key_blocking_duration_seconds(self, api_name):
-        return self.key_blocking_duration
-
-    def get_api_default_timeout(self, api_name=None):
-        return 5
-
-    def get_api_random_delay(self, api_name):
-        return self.random_delay
-
-    def get_default_timeout(self):
-        return 10
-
-    def get_proxy_enabled(self):
-        return self.proxy_enabled
-
-    def get_proxy_address(self):
-        return "http://proxy.test"
+def bind(request, config):
+    """Mark a request as routed, the way ``prepare_request`` would."""
+    request.api_name = config.api_name
+    request.settings = _LiveSettings(config)
+    request._rate_limited = config.rate_limit_enabled
+    return request
 
 
 def make_request(
@@ -171,28 +182,30 @@ def make_request(
     )
 
 
-class FakeStreamContext:
-    def __init__(self, response):
-        self.response = response
-        self.closed = False
+class FakeUpstream:
+    """Stand-in for an ``httpx.Response`` opened with ``stream=True``."""
 
-    async def __aenter__(self):
-        return self.response
-
-    async def __aexit__(self, exc_type, exc, tb):
-        self.closed = True
-
-
-class FakeHttpxResponse:
-    def __init__(self, chunks, status_code=200, headers=None, fail=False):
+    def __init__(self, chunks=(b"ok",), status_code=200, headers=None, fail=False):
         self.status_code = status_code
         self.headers = Headers(headers or {"content-type": "text/plain"})
         self._chunks = chunks
-        self._stream_ctx = FakeStreamContext(self)
         self.fail = fail
+        self.closed = False
 
     async def aiter_raw(self):
         if self.fail:
             raise RuntimeError("stream failed")
         for chunk in self._chunks:
             yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
+def acquire(control, config, **kwargs):
+    """``try_acquire`` for the fake config's one API."""
+    return control.try_acquire(config.api_name, config.api(""), **kwargs)
+
+
+def key_limiter(control, config, key):
+    return control.key_limiter(config.api_name, config.api(""), key)

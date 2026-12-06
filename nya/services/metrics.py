@@ -1,16 +1,15 @@
 """
-Metrics collection for NyaProxy, backed by ``prometheus_client``.
+Metrics collection, backed by ``prometheus_client``.
 
-The Prometheus metric objects are the single source of truth. They are
-exposed verbatim at ``/metrics`` for scraping, and also projected into a
-JSON shape for the in-app dashboard. The only non-Prometheus state is a
-bounded ring buffer of recent requests, used purely for the dashboard's
-"recent activity" view (it is an event log, not a metric).
+The Prometheus instruments are the single source of truth: ``/metrics``
+exposes them as they are, and the dashboard reads a JSON projection of them.
+The only other state is a bounded log of recent responses for the dashboard's
+activity views.
 """
 
 import time
-from collections import defaultdict, deque
-from typing import Any, Deque, Dict, List, Optional
+from collections import deque
+from typing import Any
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -23,132 +22,59 @@ from prometheus_client import (
 
 from ..utils.redaction import mask_secret
 
-#: Content-type for the Prometheus exposition format; re-exported for the
-#: ``/metrics`` route so ``prometheus_client`` stays an implementation detail.
 PROMETHEUS_CONTENT_TYPE = CONTENT_TYPE_LATEST
 
-#: Latency histogram buckets, in seconds.
 _LATENCY_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
-
-#: Number of recent request/response events kept for the dashboard log.
 _HISTORY_SIZE = 2000
-
-# Metric base names. Defined once so metric creation and snapshot parsing
-# can never drift apart.
-_M_REQUESTS = "nyaproxy_requests"
-_M_RESPONSES = "nyaproxy_responses"
-_M_DURATION = "nyaproxy_request_duration_seconds"
-_M_ACTIVE = "nyaproxy_active_requests"
-_M_RATE_LIMIT = "nyaproxy_rate_limit_hits"
-_M_QUEUE = "nyaproxy_queue_hits"
-_M_KEY = "nyaproxy_key_requests"
-
-
-def _blank_api() -> Dict[str, Any]:
-    """Zero-valued metric bucket for one API."""
-    return {
-        "requests": 0.0,
-        "responses": {},
-        "duration_count": 0.0,
-        "duration_sum": 0.0,
-        "active": 0.0,
-        "rate_limit_hits": 0.0,
-        "queue_hits": 0.0,
-        "keys": {},
-    }
 
 
 class MetricsCollector:
-    """
-    Collects API-usage metrics into Prometheus instruments.
-
-    The write API (``record_*``) is called from the request path. The read
-    API (``get_*``) and ``render_prometheus`` are called from the dashboard
-    and the ``/metrics`` endpoint.
-    """
-
     def __init__(self) -> None:
         self.start_time = time.time()
         self.registry = CollectorRegistry()
-        self.request_history: Deque[Dict[str, Any]] = deque(maxlen=_HISTORY_SIZE)
+        self.request_history: deque[dict[str, Any]] = deque(maxlen=_HISTORY_SIZE)
+        self._last_request: dict[str, float] = {}
 
-        # Last request timestamp per API — tracked on write so the dashboard
-        # never has to scan the history ring buffer.
-        self._last_request: Dict[str, float] = {}
+        def counter(name: str, help_text: str, *labels: str) -> Counter:
+            return Counter(name, help_text, ["api", *labels], registry=self.registry)
 
-        self._requests = Counter(
-            _M_REQUESTS,
-            "Total requests received, by API.",
-            ["api"],
-            registry=self.registry,
+        self._requests = counter(
+            "nyaproxy_requests", "Total requests received, by API."
         )
-        self._responses = Counter(
-            _M_RESPONSES,
+        self._responses = counter(
+            "nyaproxy_responses",
             "Total responses, by API and HTTP status code.",
-            ["api", "status"],
-            registry=self.registry,
+            "status",
+        )
+        self._rate_limit_hits = counter(
+            "nyaproxy_rate_limit_hits", "Total rate-limit hits, by API."
+        )
+        self._queue_hits = counter(
+            "nyaproxy_queue_hits", "Total requests routed through the queue, by API."
+        )
+        self._key_requests = counter(
+            "nyaproxy_key_requests", "Total requests, by API and masked key id.", "key"
         )
         self._duration = Histogram(
-            _M_DURATION,
+            "nyaproxy_request_duration_seconds",
             "Upstream request duration in seconds, by API.",
             ["api"],
             buckets=_LATENCY_BUCKETS,
             registry=self.registry,
         )
         self._active = Gauge(
-            _M_ACTIVE,
+            "nyaproxy_active_requests",
             "Requests currently in flight, by API.",
             ["api"],
             registry=self.registry,
         )
-        self._rate_limit_hits = Counter(
-            _M_RATE_LIMIT,
-            "Total rate-limit hits, by API.",
-            ["api"],
-            registry=self.registry,
-        )
-        self._queue_hits = Counter(
-            _M_QUEUE,
-            "Total requests routed through the queue, by API.",
-            ["api"],
-            registry=self.registry,
-        )
-        self._key_requests = Counter(
-            _M_KEY,
-            "Total requests, by API and masked key id.",
-            ["api", "key"],
-            registry=self.registry,
-        )
 
-    # ----------------------------------------------------------------- write
-
-    def record_request(
-        self, api_name: str, api_key: str, path: Optional[str] = None
-    ) -> None:
-        """
-        Record a request being sent to an upstream API.
-
-        ``path`` is kept in the history buffer only, never as a Prometheus
-        label: paths are unbounded, and one label per distinct path would grow
-        the metric series without limit.
-        """
-        key_id = mask_secret(api_key)
-        now = time.time()
-
+    def record_request(self, api_name: str, api_key: str) -> None:
+        """Record a request being sent upstream."""
         self._requests.labels(api=api_name).inc()
         self._active.labels(api=api_name).inc()
-        self._key_requests.labels(api=api_name, key=key_id).inc()
-        self._last_request[api_name] = now
-
-        self.request_history.append(
-            {
-                "type": "request",
-                "api_name": api_name,
-                "key_id": key_id,
-                "path": path or "/",
-                "timestamp": now,
-            }
-        )
+        self._key_requests.labels(api=api_name, key=mask_secret(api_key)).inc()
+        self._last_request[api_name] = time.time()
 
     def record_response(
         self,
@@ -156,13 +82,17 @@ class MetricsCollector:
         api_key: str,
         status_code: int,
         elapsed: float,
-        path: Optional[str] = None,
+        path: str | None = None,
     ) -> None:
-        """Record a response received from an upstream API."""
+        """
+        Record an upstream response; status 0 means no response arrived.
+
+        ``path`` goes to the history log only, never to a metric label: paths
+        are unbounded, and a label per path would grow the series forever.
+        """
         self._responses.labels(api=api_name, status=str(status_code)).inc()
         self._duration.labels(api=api_name).observe(elapsed)
         self._active.labels(api=api_name).dec()
-
         self.request_history.append(
             {
                 "type": "response",
@@ -176,62 +106,32 @@ class MetricsCollector:
         )
 
     def record_rate_limit_hit(self, api_name: str) -> None:
-        """Record a request being rejected or delayed by a rate limit."""
+        """Record a request delayed or refused by a rate limit."""
         self._rate_limit_hits.labels(api=api_name).inc()
 
     def record_queue_hit(self, api_name: str) -> None:
-        """Record a request being routed through the queue."""
         self._queue_hits.labels(api=api_name).inc()
 
-    # ------------------------------------------------------------------ read
-
     def render_prometheus(self) -> bytes:
-        """Render all metrics in the Prometheus exposition format."""
         return generate_latest(self.registry)
 
-    def get_recent_history(self, count: int = 100) -> List[Dict[str, Any]]:
-        """Return the most recent request/response events."""
-        return list(self.request_history)[-count:]
+    def get_recent_history(self) -> list[dict[str, Any]]:
+        """The most recent responses, oldest first."""
+        return list(self.request_history)
 
-    def get_api_metrics(self, api_name: str) -> Dict[str, Any]:
-        """Return a metrics summary for a single API."""
-        return self._format_api(self._snapshot().get(api_name, _blank_api()))
+    def get_all_metrics(self) -> dict[str, Any]:
+        """Totals and a per-API breakdown, in the shape the dashboard reads."""
+        apis = self._per_api()
 
-    def get_all_metrics(self) -> Dict[str, Any]:
-        """Return global and per-API metrics formatted for the dashboard."""
-        snapshot = self._snapshot()
-
-        apis: Dict[str, Any] = {}
-        total_requests = total_errors = 0
-        total_rate_limit_hits = total_queue_hits = 0
-
-        for api_name in sorted(snapshot):
-            summary = self._format_api(snapshot[api_name])
-            total_requests += summary["total_requests"]
-            total_errors += summary["error_count"]
-            total_rate_limit_hits += summary["rate_limit_hits"]
-            total_queue_hits += summary["queue_hits"]
-
-            apis[api_name] = {
-                "requests": summary["total_requests"],
-                "errors": summary["error_count"],
-                "active_requests": summary["active_requests"],
-                "avg_response_time_ms": summary["avg_response_time"],
-                "rate_limit_hits": summary["rate_limit_hits"],
-                "queue_hits": summary["queue_hits"],
-                "last_request_time": self._last_request.get(api_name),
-                "responses": summary["status_codes"],
-                "key_usage": {
-                    key_id: data["total"] for key_id, data in summary["keys"].items()
-                },
-            }
+        def total(field: str) -> int:
+            return sum(api[field] for api in apis.values())
 
         return {
             "global": {
-                "total_requests": total_requests,
-                "total_errors": total_errors,
-                "total_rate_limit_hits": total_rate_limit_hits,
-                "total_queue_hits": total_queue_hits,
+                "total_requests": total("requests"),
+                "total_errors": total("errors"),
+                "total_rate_limit_hits": total("rate_limit_hits"),
+                "total_queue_hits": total("queue_hits"),
                 "uptime_seconds": time.time() - self.start_time,
             },
             "apis": apis,
@@ -239,7 +139,7 @@ class MetricsCollector:
         }
 
     def reset(self) -> None:
-        """Clear every metric and the recent-activity history."""
+        """Clear every metric and the history log."""
         for metric in (
             self._requests,
             self._responses,
@@ -254,65 +154,40 @@ class MetricsCollector:
         self._last_request.clear()
         self.start_time = time.time()
 
-    # --------------------------------------------------------------- private
-
-    def _snapshot(self) -> Dict[str, Dict[str, Any]]:
-        """Collect every metric into a per-API dict in a single pass."""
-        apis: Dict[str, Dict[str, Any]] = defaultdict(_blank_api)
-
+    def _per_api(self) -> dict[str, dict[str, Any]]:
+        samples: dict[str, dict[str, Any]] = {}
         for metric in self.registry.collect():
             for sample in metric.samples:
-                api = sample.labels.get("api")
-                if api is None:
-                    continue
-                bucket = apis[api]
-                name, value = sample.name, sample.value
+                api = samples.setdefault(
+                    sample.labels["api"], {"responses": {}, "key_usage": {}}
+                )
+                name, value = sample.name.removeprefix("nyaproxy_"), sample.value
+                if name == "responses_total":
+                    api["responses"][int(sample.labels["status"])] = int(value)
+                elif name == "key_requests_total":
+                    api["key_usage"][sample.labels["key"]] = int(value)
+                elif "le" not in sample.labels:
+                    api[name] = value
 
-                if name == f"{_M_REQUESTS}_total":
-                    bucket["requests"] = value
-                elif name == f"{_M_RESPONSES}_total":
-                    bucket["responses"][sample.labels["status"]] = value
-                elif name == f"{_M_DURATION}_count":
-                    bucket["duration_count"] = value
-                elif name == f"{_M_DURATION}_sum":
-                    bucket["duration_sum"] = value
-                elif name == _M_ACTIVE:
-                    bucket["active"] = value
-                elif name == f"{_M_RATE_LIMIT}_total":
-                    bucket["rate_limit_hits"] = value
-                elif name == f"{_M_QUEUE}_total":
-                    bucket["queue_hits"] = value
-                elif name == f"{_M_KEY}_total":
-                    bucket["keys"][sample.labels["key"]] = value
-
+        apis = {}
+        for api_name in sorted(samples):
+            api = samples[api_name]
+            count = api.get("request_duration_seconds_count", 0)
+            duration = api.get("request_duration_seconds_sum", 0.0)
+            apis[api_name] = {
+                "requests": int(api.get("requests_total", 0)),
+                # Status 0 marks a transport failure, with no HTTP response.
+                "errors": sum(
+                    n
+                    for code, n in api["responses"].items()
+                    if code >= 400 or code == 0
+                ),
+                "active_requests": int(api.get("active_requests", 0)),
+                "avg_response_time_ms": duration / count * 1000 if count else 0.0,
+                "rate_limit_hits": int(api.get("rate_limit_hits_total", 0)),
+                "queue_hits": int(api.get("queue_hits_total", 0)),
+                "last_request_time": self._last_request.get(api_name),
+                "responses": api["responses"],
+                "key_usage": api["key_usage"],
+            }
         return apis
-
-    @staticmethod
-    def _format_api(bucket: Dict[str, Any]) -> Dict[str, Any]:
-        """Turn one raw metric bucket into a formatted API summary."""
-        status_codes = {int(code): int(n) for code, n in bucket["responses"].items()}
-        success = sum(n for code, n in status_codes.items() if 200 <= code < 300)
-        # Status 0 is the sentinel for a transport failure (no HTTP response).
-        errors = sum(n for code, n in status_codes.items() if code >= 400 or code == 0)
-
-        handled = success + errors
-        success_rate = (success / handled * 100) if handled else 100.0
-
-        count = bucket["duration_count"]
-        avg_ms = (bucket["duration_sum"] / count * 1000) if count else 0.0
-
-        return {
-            "total_requests": int(bucket["requests"]),
-            "active_requests": int(bucket["active"]),
-            "success_count": success,
-            "error_count": errors,
-            "success_rate": success_rate,
-            "avg_response_time": avg_ms,
-            "status_codes": status_codes,
-            "rate_limit_hits": int(bucket["rate_limit_hits"]),
-            "queue_hits": int(bucket["queue_hits"]),
-            "keys": {
-                key_id: {"total": int(total)}
-                for key_id, total in bucket["keys"].items()
-            },
-        }

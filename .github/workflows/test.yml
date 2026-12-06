@@ -1,10 +1,7 @@
-name: CI - Quality
+name: CI
 
 on:
-  push:
-    branches: [dev, staging]
   pull_request:
-    branches: [dev, staging, main]
   workflow_dispatch:
   workflow_call:
 
@@ -21,56 +18,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: '3.13'
-          cache: pip
-          cache-dependency-path: pyproject.toml
+          version: "0.13.9"
+          python-version: "3.13"
+          enable-cache: true
 
-      - name: Install quality tools
-        run: python -m pip install -e ".[dev,lint]"
+      - name: Install locked dependencies
+        run: uv sync --frozen --all-extras
 
-      - name: Lint and check formatting with Ruff
-        run: make lint
+      - name: Lint and check formatting
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
 
       - name: Type check
-        run: make typecheck
+        run: uv run mypy
 
       - name: Build and smoke-test the wheel
         run: |
-          # `make build` does not clean dist/, so a stale artifact would make
-          # the dist/*.whl glob ambiguous.
-          rm -rf dist
-          make build
+          uv build
 
-          # Install into a throwaway venv rather than over the editable
-          # install used by lint and typecheck. That install owns the
-          # `nyaproxy` script, so testing in place cannot distinguish a
-          # working wheel from a wheel whose console script is missing.
-          # Installing with dependencies also asserts that the declared
-          # runtime requirements are actually sufficient.
-          SMOKE="${RUNNER_TEMP:-/tmp}/smoke-venv"
-          rm -rf "$SMOKE"
-          python -m venv "$SMOKE"
-          "$SMOKE/bin/python" -m pip install --quiet dist/*.whl
-
-          # Check the entry point through metadata first: a wheel missing its
-          # console script otherwise surfaces only as "command not found".
-          "$SMOKE/bin/python" - <<'PY'
-          import importlib.metadata as md
-          scripts = {e.name for e in md.entry_points(group="console_scripts")}
-          assert "nyaproxy" in scripts, f"wheel is missing the nyaproxy console script; found {scripts or 'none'}"
-          PY
-
-          "$SMOKE/bin/nyaproxy" --version
-
-          # Data files are not picked up by imports, so they need asserting
-          # explicitly — including the dashboard assets, which the service
-          # serves at runtime and would 404 on if they were dropped.
-          "$SMOKE/bin/python" - <<'PY'
+          # A throwaway venv, not the project one: that one already owns the
+          # `nyaproxy` script, so it cannot tell a working wheel from one
+          # whose console script or data files are missing. Installing with
+          # dependencies also checks that the declared requirements suffice.
+          uv venv "$RUNNER_TEMP/smoke"
+          uv pip install --python "$RUNNER_TEMP/smoke" dist/*.whl
+          cd "$RUNNER_TEMP"
+          smoke/bin/nyaproxy --version
+          smoke/bin/python - <<'PY'
           from importlib.resources import files
           root = files("nya")
           required = [
@@ -91,29 +71,90 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ['3.11', '3.12', '3.13', '3.14']
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - name: Set up uv with Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: "0.13.9"
           python-version: ${{ matrix.python-version }}
-          cache: pip
-          cache-dependency-path: pyproject.toml
+          enable-cache: true
 
-      - name: Install test dependencies
-        run: python -m pip install -e ".[dev]"
+      - name: Install locked dependencies
+        run: uv sync --frozen --all-extras
 
-      - name: Run tests with coverage
-        run: python -m pytest --cov-report=xml --cov-fail-under=90
+      - name: Run unit and end-to-end tests
+        run: uv run pytest --cov-report=xml --cov-fail-under=90
 
       - name: Upload coverage
         if: matrix.python-version == '3.13'
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           files: ./reports/coverage.xml
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
           flags: tests
+
+  image:
+    name: Container image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: nyaproxy:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # `docker build` never runs the entrypoint, so start the image the way
+      # the README says to and talk to it.
+      - name: Start the image and call it
+        run: |
+          mkdir data
+          sed 's/^  api_key:$/  api_key: ci-proxy-key/' nya/config.yaml > data/config.yaml
+          docker run -d --name nyaproxy -p 127.0.0.1:8080:8080 \
+            -v "$PWD/data:/app" --user "$(id -u):$(id -g)" nyaproxy:ci
+
+          for attempt in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8080/health && break
+            sleep 1
+          done
+          curl -fsS -H "Authorization: Bearer ci-proxy-key" http://127.0.0.1:8080/info
+          curl -fsS -H "Authorization: Bearer ci-proxy-key" -o /dev/null http://127.0.0.1:8080/dashboard/
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/info)" = 403
+
+      - name: Refuse to start without a key
+        run: |
+          mkdir keyless
+          cp nya/config.yaml keyless/config.yaml
+          if output=$(docker run --rm -v "$PWD/keyless:/app" --user "$(id -u):$(id -g)" nyaproxy:ci 2>&1); then
+            echo "the image started on 0.0.0.0 with no server.api_key" >&2
+            exit 1
+          fi
+          echo "$output"
+          grep -q "Refusing to start" <<<"$output"
+
+      - name: Container logs
+        if: always()
+        run: docker logs nyaproxy || true
+
+      - name: Scan the image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: nyaproxy:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH

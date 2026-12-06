@@ -1,5 +1,5 @@
 """
-The NyaProxyCore class handles the main proxy logic with queue-first architecture.
+The proxy pipeline: prepare a request, queue it for a key, send it upstream.
 """
 
 import asyncio
@@ -7,13 +7,12 @@ import logging
 import math
 import random
 import traceback
-from typing import TYPE_CHECKING, Dict, Optional, Union
+from typing import TYPE_CHECKING, Optional
 
 import httpx
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from ..common.exceptions import (
-    APIKeyNotConfiguredError,
     QueueFullError,
     ReachedMaxQuotaError,
     ReachedMaxRetriesError,
@@ -29,60 +28,47 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from ..common.models import ProxyRequest
     from ..config.manager import ConfigManager
+    from ..config.settings import Settings
     from ..services.metrics import MetricsCollector
 
 
 class NyaProxyCore:
     """
-    NyaProxyCore is the main proxy class that orchestrates all incoming requests
-    using a queue-first architecture. It manages request validation, queuing,
-    execution, addtional processing, and error handling.
+    Runs every request through one pipeline: prepare, queue, send, respond.
     """
 
     def __init__(
         self,
-        config: Optional["ConfigManager"] = None,
+        config: "ConfigManager",
         metrics_collector: Optional["MetricsCollector"] = None,
     ):
-        """
-        Initialize the NyaProxyCore with the given configuration and metrics collector.
-
-        Args:
-            config: Configuration manager instance
-            metrics_collector: Optional metrics collector for tracking request metrics
-        """
         self.config = config
         self.metrics_collector = metrics_collector
 
-        # Core components
-        self.control = TrafficManager(config=self.config)
-        self.handler = RequestHandler(config=self.config)
+        self.control = TrafficManager()
+        self.handler = RequestHandler(config=config)
         self.request_executor = RequestExecutor(
-            config=self.config,
-            metrics_collector=self.metrics_collector,
+            config=config, metrics_collector=metrics_collector
         )
         self.request_queue = RequestQueue(
-            config=self.config,
             traffic_manager=self.control,
-            metrics_collector=self.metrics_collector,
+            processor=self._process_queued_request,
+            metrics_collector=metrics_collector,
         )
 
-        self.request_queue.register_processor(self._process_queued_request)
-        # ``NyaProxyApp`` already closes the executor during shutdown. Attach
-        # queue cleanup there so worker and delayed-retry tasks share the same
-        # lifecycle without requiring a second application-level hook.
-        self.request_executor.add_close_callback(self.request_queue.close)
+    def apply_settings(self, settings: "Settings") -> None:
+        """Drop traffic state for APIs and keys a reload removed."""
+        self.control.forget_removed(settings)
+
+    async def close(self) -> None:
+        await self.request_queue.close()
+        await self.request_executor.close()
 
     async def handle_request(
         self, request: "ProxyRequest"
-    ) -> Union[Response, JSONResponse, StreamingResponse]:
-        """
-        Handle request using queue-first architecture.
-
-        Simple flow: validate → enqueue → process → respond
-        """
+    ) -> Response | JSONResponse | StreamingResponse:
+        """Proxy one request; upstream and queue failures become JSON errors."""
         try:
-            # Validate and prepare request
             self.handler.prepare_request(request)
 
             if not request.api_name:
@@ -93,11 +79,8 @@ class NyaProxyCore:
                 status_code, message = denial
                 return self._error_response(message, status_code)
 
-            # Every request uses the same execution pipeline. The queue skips
-            # quota windows for exempt paths, while preserving configured load
-            # balancing, retries, key concurrency, and observability.
             future = await self.request_queue.enqueue_request(request)
-            timeout = self.config.get_api_default_timeout(request.api_name)
+            timeout = request.settings.timeouts.request_timeout_seconds
             return await asyncio.wait_for(future, timeout=timeout)
 
         except ReachedMaxQuotaError as e:
@@ -107,11 +90,9 @@ class NyaProxyCore:
             return self._error_response(e.message, 429, headers)
         except ReachedMaxRetriesError as e:
             return self._error_response(e.message, 429)
-        except APIKeyNotConfiguredError as e:
-            return self._error_response(e.message, 500)
         except QueueFullError as e:
             return self._error_response(e.message, 503)
-        except (asyncio.TimeoutError, RequestExpiredError):
+        except (TimeoutError, RequestExpiredError):
             return self._error_response("NyaProxy: Request timed out in queue", 504)
         except httpx.TimeoutException:
             return self._error_response("NyaProxy: Upstream request timed out", 504)
@@ -127,18 +108,11 @@ class NyaProxyCore:
             return self._error_response("NyaProxy: Internal proxy error", 500)
 
     async def _process_queued_request(self, request: "ProxyRequest") -> Response:
-        """
-        Process a request from the queue.
-        """
-
-        # Process request headers by setting API key and custom headers
+        """One upstream attempt for a request that holds a key."""
         await self.handler.process_request_headers(request)
-        # Process request body if needed based on API configuration
         self.handler.process_request_body(request)
 
-        # introduce a random delay before executing the request
-        random_delay = self.config.get_api_random_delay(request.api_name)
-
+        random_delay = request.settings.randomness
         if random_delay > 0:
             await asyncio.sleep(random.uniform(0, random_delay))
 
@@ -148,12 +122,8 @@ class NyaProxyCore:
         self,
         message: str,
         status_code: int = 500,
-        headers: Optional[Dict[str, str]] = None,
+        headers: dict[str, str] | None = None,
     ) -> JSONResponse:
-        """
-        Create a simple error response.
-        """
-
         return JSONResponse(
             status_code=status_code, content={"error": message}, headers=headers
         )

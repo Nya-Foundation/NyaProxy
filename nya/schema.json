@@ -1,575 +1,1039 @@
 {
-    "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "NyaProxy Configuration Schema",
-    "description": "Schema for validating NyaProxy configuration files",
-    "type": "object",
-    "required": [
-        "server",
-        "default_settings",
-        "apis"
-    ],
-    "$defs": {
-        "req_body_subst": {
-            "type": "object",
-            "properties": {
-                "enabled": {
-                    "type": "boolean",
-                    "description": "Set to true to enable request body substitution"
-                },
-                "rules": {
-                    "type": "array",
-                    "description": "List of substitution rules to apply",
-                    "items": {
-                        "type": "object",
-                        "required": [
-                            "name",
-                            "operation",
-                            "path"
-                        ],
-                        "properties": {
-                            "name": {
-                                "type": "string",
-                                "description": "Human-readable name for the rule"
-                            },
-                            "operation": {
-                                "type": "string",
-                                "enum": [
-                                    "set",
-                                    "remove"
-                                ],
-                                "description": "Type of operation to perform (set or remove)"
-                            },
-                            "path": {
-                                "type": "string",
-                                "description": "JMESPath expression targeting the field"
-                            },
-                            "value": {
-                                "description": "Value to set (not needed for remove operation)"
-                            },
-                            "conditions": {
-                                "type": "array",
-                                "description": "Optional conditions that must be met for rule to apply",
-                                "items": {
-                                    "type": "object",
-                                    "required": [
-                                        "field",
-                                        "operator"
-                                    ],
-                                    "properties": {
-                                        "field": {
-                                            "type": "string",
-                                            "description": "JMESPath to field to evaluate"
-                                        },
-                                        "operator": {
-                                            "type": "string",
-                                            "enum": [
-                                                "eq",
-                                                "ne",
-                                                "gt",
-                                                "lt",
-                                                "ge",
-                                                "le",
-                                                "in",
-                                                "nin",
-                                                "like",
-                                                "nlike",
-                                                "contains",
-                                                "ncontains",
-                                                "between",
-                                                "nbetween",
-                                                "startswith",
-                                                "endswith",
-                                                "exists",
-                                                "nexists",
-                                                "isnull",
-                                                "notnull"
-                                            ],
-                                            "description": "Comparison operator to use"
-                                        },
-                                        "value": {
-                                            "description": "Value to compare against (if needed by the operator)"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            "required": [
-                "enabled"
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "AllowedPathsSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "mode": {
+          "default": "whitelist",
+          "enum": [
+            "whitelist",
+            "blacklist"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "paths": {
+          "default": [
+            "*"
+          ],
+          "description": "Exact paths; a trailing * performs a prefix match",
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        }
+      },
+      "title": "AllowedPathsSettings",
+      "type": "object"
+    },
+    "ApiSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "key_variable": {
+          "default": "keys",
+          "description": "Name of the variable that holds the upstream keys",
+          "title": "Key Variable",
+          "type": "string"
+        },
+        "key_concurrency": {
+          "default": true,
+          "description": "Whether one key may serve several requests at once",
+          "title": "Key Concurrency",
+          "type": "boolean"
+        },
+        "randomness": {
+          "default": 0.0,
+          "description": "Maximum random delay in seconds before a request",
+          "minimum": 0,
+          "title": "Randomness",
+          "type": "number"
+        },
+        "load_balancing_strategy": {
+          "default": "round_robin",
+          "enum": [
+            "round_robin",
+            "random",
+            "least_requests",
+            "fastest_response",
+            "weighted"
+          ],
+          "title": "Load Balancing Strategy",
+          "type": "string"
+        },
+        "allowed_paths": {
+          "$ref": "#/$defs/AllowedPathsSettings",
+          "default": {
+            "enabled": false,
+            "mode": "whitelist",
+            "paths": [
+              "*"
+            ]
+          }
+        },
+        "allowed_methods": {
+          "default": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE",
+            "PATCH",
+            "HEAD",
+            "OPTIONS"
+          ],
+          "items": {
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "DELETE",
+              "PATCH",
+              "OPTIONS",
+              "HEAD"
             ],
-            "additionalProperties": false
+            "type": "string"
+          },
+          "title": "Allowed Methods",
+          "type": "array"
         },
-        "default_settings": {
-            "type": "object",
-            "properties": {
-                "key_variable": {
-                    "type": "string",
-                    "description": "Variable name for API keys"
+        "queue": {
+          "$ref": "#/$defs/QueueSettings",
+          "default": {
+            "max_size": 200,
+            "max_workers": 10,
+            "expiry_seconds": 300.0
+          }
+        },
+        "rate_limit": {
+          "$ref": "#/$defs/RateLimitSettings",
+          "default": {
+            "enabled": false,
+            "endpoint_rate_limit": "0",
+            "key_rate_limit": "0",
+            "key_rate_limits": [],
+            "ip_rate_limit": "0",
+            "user_rate_limit": "0",
+            "rate_limit_paths": [
+              "*"
+            ]
+          }
+        },
+        "retry": {
+          "$ref": "#/$defs/RetrySettings",
+          "default": {
+            "enabled": true,
+            "mode": null,
+            "attempts": 3,
+            "retry_after_seconds": 1.0,
+            "retry_status_codes": [
+              429,
+              500,
+              502,
+              503,
+              504
+            ],
+            "retry_request_methods": [
+              "GET",
+              "POST",
+              "PUT",
+              "DELETE",
+              "PATCH"
+            ]
+          }
+        },
+        "key_blocking": {
+          "$ref": "#/$defs/KeyBlockingSettings",
+          "default": {
+            "enabled": false,
+            "status_codes": [
+              403
+            ],
+            "duration_seconds": 300.0
+          }
+        },
+        "timeouts": {
+          "$ref": "#/$defs/TimeoutSettings",
+          "default": {
+            "request_timeout_seconds": 300
+          }
+        },
+        "request_body_substitution": {
+          "$ref": "#/$defs/BodySubstitutionSettings",
+          "default": {
+            "enabled": false,
+            "rules": []
+          }
+        },
+        "name": {
+          "description": "Human-readable API name",
+          "title": "Name",
+          "type": "string"
+        },
+        "endpoint": {
+          "pattern": "^https?://.+",
+          "title": "Endpoint",
+          "type": "string"
+        },
+        "aliases": {
+          "default": [],
+          "description": "Extra route segments that reach this API",
+          "items": {
+            "pattern": "^/?[a-zA-Z0-9_-]+$",
+            "type": "string"
+          },
+          "title": "Aliases",
+          "type": "array"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Upstream headers; values may use ${{variable}}",
+          "minProperties": 1,
+          "title": "Headers",
+          "type": "object"
+        },
+        "variables": {
+          "additionalProperties": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
                 },
-                "key_concurrency": {
-                    "type": "boolean",
-                    "description": "Whether or not each key can handle concurrent requests"
+                {
+                  "type": "integer"
                 },
-                "randomness": {
-                    "type": "number",
-                    "minimum": 0,
-                    "description": "Maximum random delay in seconds before an upstream request"
-                },
-                "load_balancing_strategy": {
-                    "type": "string",
-                    "enum": [
-                        "round_robin",
-                        "random",
-                        "least_requests",
-                        "fastest_response",
-                        "weighted"
-                    ],
-                    "description": "Load balancing strategy"
-                },
-                "allowed_paths": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean",
-                            "description": "Enable path restrictions"
-                        },
-                        "mode": {
-                            "type": "string",
-                            "enum": [
-                                "whitelist",
-                                "blacklist"
-                            ],
-                            "description": "Whitelist or blacklist mode for paths"
-                        },
-                        "paths": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "description": "Allowed or blocked path. A trailing * performs a prefix match."
-                            }
-                        }
-                    },
-                    "required": [
-                        "enabled"
-                    ],
-                    "additionalProperties": false
-                },
-                "allowed_methods": {
-                    "type": "array",
-                    "items": {
-                        "type": "string",
-                        "enum": [
-                            "GET",
-                            "POST",
-                            "PUT",
-                            "DELETE",
-                            "PATCH",
-                            "OPTIONS",
-                            "HEAD"
-                        ],
-                        "description": "HTTP methods to allow or block"
-                    }
-                },
-                "queue": {
-                    "type": "object",
-                    "properties": {
-                        "max_size": {
-                            "type": "integer",
-                            "description": "Maximum queue size per API",
-                            "minimum": 1
-                        },
-                        "max_workers": {
-                            "type": "integer",
-                            "description": "Maximum number of concurrent workers processing requests for this API",
-                            "minimum": 1
-                        },
-                        "expiry_seconds": {
-                            "type": "integer",
-                            "description": "How long to keep requests in queue before expiry",
-                            "minimum": 1
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "rate_limit": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean",
-                            "description": "Enable rate limiting"
-                        },
-                        "endpoint_rate_limit": {
-                            "type": "string",
-                            "pattern": "^(0|(\\d+)/((\\d+[smhd])|[smhd]))$",
-                            "description": "Endpoint rate limit (e.g. '10/m', '1/5s', or '0' for unlimited)"
-                        },
-                        "key_rate_limit": {
-                            "type": "string",
-                            "pattern": "^(0|(\\d+)/((\\d+[smhd])|[smhd]))$",
-                            "description": "Per key rate limit (e.g. '10/m', '1/5s', or '0' for unlimited)"
-                        },
-                        "ip_rate_limit": {
-                            "type": "string",
-                            "pattern": "^(0|(\\d+)/((\\d+[smhd])|[smhd]))$",
-                            "description": "Per IP rate limit (e.g. '10/m', '1/5s', or '0' for unlimited)"
-                        },
-                        "user_rate_limit": {
-                            "type": "string",
-                            "pattern": "^(0|(\\d+)/((\\d+[smhd])|[smhd]))$",
-                            "description": "Per User rate limit (e.g. '10/m', '1/5s', or '0' for unlimited)"
-                        },
-                        "rate_limit_paths": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "description": "Path patterns to apply rate limits to (prefix match, trailing * wildcard)"
-                            }
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "retry": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean",
-                            "description": "Enable automatic retries"
-                        },
-                        "mode": {
-                            "type": "string",
-                            "enum": [
-                                "default",
-                                "backoff",
-                                "key_rotation"
-                            ],
-                            "description": "Deprecated: has no effect. Retries always cool down the failing key and rotate to the next available one. Kept only so existing configs keep validating.",
-                            "deprecated": true
-                        },
-                        "attempts": {
-                            "type": "integer",
-                            "description": "Max retry attempts",
-                            "minimum": 0
-                        },
-                        "retry_after_seconds": {
-                            "type": "number",
-                            "description": "Delay between retries",
-                            "minimum": 0
-                        },
-                        "retry_status_codes": {
-                            "type": "array",
-                            "items": {
-                                "type": "integer",
-                                "description": "HTTP status codes to retry"
-                            }
-                        },
-                        "retry_request_methods": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "enum": [
-                                    "POST",
-                                    "GET",
-                                    "PUT",
-                                    "DELETE",
-                                    "PATCH",
-                                    "OPTIONS",
-                                    "HEAD"
-                                ]
-                            }
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "key_blocking": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean",
-                            "description": "Temporarily quarantine an upstream API key after configured error responses"
-                        },
-                        "status_codes": {
-                            "type": "array",
-                            "minItems": 1,
-                            "uniqueItems": true,
-                            "items": {
-                                "type": "integer",
-                                "minimum": 400,
-                                "maximum": 599
-                            },
-                            "description": "Upstream HTTP error statuses that quarantine the selected API key"
-                        },
-                        "duration_seconds": {
-                            "type": "number",
-                            "exclusiveMinimum": 0,
-                            "description": "How long a matching API key remains unavailable"
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "timeouts": {
-                    "type": "object",
-                    "properties": {
-                        "request_timeout_seconds": {
-                            "type": "integer",
-                            "description": "Request timeout",
-                            "minimum": 1
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "request_body_substitution": {
-                    "$ref": "#/$defs/req_body_subst"
+                {
+                  "type": "number"
                 }
+              ]
             },
-            "additionalProperties": false
+            "minItems": 1,
+            "type": "array"
+          },
+          "minProperties": 1,
+          "title": "Variables",
+          "type": "object"
+        },
+        "key_weights": {
+          "default": [],
+          "description": "Selection weights in key order, used by the 'weighted' strategy",
+          "items": {
+            "type": "integer"
+          },
+          "title": "Key Weights",
+          "type": "array"
         }
+      },
+      "required": [
+        "name",
+        "endpoint",
+        "headers",
+        "variables"
+      ],
+      "title": "ApiSettings",
+      "type": "object"
     },
-    "properties": {
-        "server": {
-            "type": "object",
-            "properties": {
-                "cors": {
-                    "type": "object",
-                    "properties": {
-                        "allow_origins": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            }
-                        },
-                        "allow_credentials": {
-                            "type": "boolean",
-                            "description": "CORS allow credentials"
-                        },
-                        "allow_methods": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "enum": [
-                                    "GET",
-                                    "POST",
-                                    "PUT",
-                                    "DELETE",
-                                    "PATCH",
-                                    "OPTIONS",
-                                    "HEAD"
-                                ]
-                            }
-                        },
-                        "allow_headers": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            }
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "api_key": {
-                    "anyOf": [
-                        {
-                            "type": "null"
-                        },
-                        {
-                            "type": "string",
-                            "minLength": 1
-                        },
-                        {
-                            "type": "array",
-                            "minItems": 1,
-                            "items": {
-                                "type": "string",
-                                "minLength": 1
-                            }
-                        }
-                    ],
-                    "description": "API key for authenticating requests (optional)"
-                },
-                "logging": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean",
-                            "description": "Enable logging"
-                        },
-                        "level": {
-                            "type": "string",
-                            "enum": [
-                                "debug",
-                                "info",
-                                "warning",
-                                "error",
-                                "DEBUG",
-                                "INFO",
-                                "WARNING",
-                                "ERROR"
-                            ],
-                            "description": "Log level"
-                        },
-                        "log_file": {
-                            "type": "string",
-                            "description": "Log file name"
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "proxy": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean",
-                            "description": "Enable outbound proxy"
-                        },
-                        "address": {
-                            "type": "string",
-                            "description": "Proxy address URI"
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "dashboard": {
-                    "type": "object",
-                    "properties": {
-                        "enabled": {
-                            "type": "boolean",
-                            "description": "Enable/disable the metrics dashboard"
-                        }
-                    },
-                    "additionalProperties": false
-                },
-                "trusted_proxies": {
-                    "type": "array",
-                    "items": {
-                        "type": "string",
-                        "minLength": 1
-                    },
-                    "description": "Proxy IP addresses or CIDR networks trusted to supply client-IP headers"
-                },
-                "timeouts": {
-                    "$ref": "#/$defs/default_settings/properties/timeouts"
-                }
-            },
-            "additionalProperties": false
+    "BodySubstitutionSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
         },
-        "default_settings": {
-            "$ref": "#/$defs/default_settings"
-        },
-        "apis": {
-            "type": "object",
-            "minProperties": 1,
-            "patternProperties": {
-                "^[a-zA-Z0-9_-]+$": {
-                    "type": "object",
-                    "required": [
-                        "name",
-                        "endpoint",
-                        "headers",
-                        "variables"
-                    ],
-                    "properties": {
-                        "name": {
-                            "type": "string",
-                            "description": "Human-readable API name"
-                        },
-                        "endpoint": {
-                            "type": "string",
-                            "description": "Target API endpoint URL",
-                            "format": "uri",
-                            "pattern": "^https?://.+"
-                        },
-                        "aliases": {
-                            "type": "array",
-                            "items": {
-                                "type": "string",
-                                "pattern": "^/?[a-zA-Z0-9_-]+$",
-                                "description": "URL path aliases for this API"
-                            }
-                        },
-                        "key_variable": {
-                            "$ref": "#/$defs/default_settings/properties/key_variable"
-                        },
-                        "key_concurrency": {
-                            "$ref": "#/$defs/default_settings/properties/key_concurrency"
-                        },
-                        "randomness": {
-                            "$ref": "#/$defs/default_settings/properties/randomness"
-                        },
-                        "headers": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string",
-                                "description": "Header value that may contain variable substitutions"
-                            },
-                            "minProperties": 1
-                        },
-                        "variables": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "oneOf": [
-                                    {
-                                        "type": "array",
-                                        "minItems": 1,
-                                        "items": {
-                                            "oneOf": [
-                                                {
-                                                    "type": "string"
-                                                },
-                                                {
-                                                    "type": "number"
-                                                },
-                                                {
-                                                    "type": "integer"
-                                                }
-                                            ]
-                                        }
-                                    }
-                                ]
-                            },
-                            "minProperties": 1
-                        },
-                        "load_balancing_strategy": {
-                            "$ref": "#/$defs/default_settings/properties/load_balancing_strategy"
-                        },
-                        "key_weights": {
-                            "type": "array",
-                            "items": {
-                                "type": "integer",
-                                "minimum": 0
-                            },
-                            "description": "Relative selection weights for the API keys (same order as the key variable values); used by the 'weighted' load balancing strategy"
-                        },
-                        "allowed_paths": {
-                            "$ref": "#/$defs/default_settings/properties/allowed_paths"
-                        },
-                        "allowed_methods": {
-                            "$ref": "#/$defs/default_settings/properties/allowed_methods"
-                        },
-                        "queue": {
-                            "$ref": "#/$defs/default_settings/properties/queue"
-                        },
-                        "rate_limit": {
-                            "$ref": "#/$defs/default_settings/properties/rate_limit"
-                        },
-                        "retry": {
-                            "$ref": "#/$defs/default_settings/properties/retry"
-                        },
-                        "key_blocking": {
-                            "$ref": "#/$defs/default_settings/properties/key_blocking"
-                        },
-                        "timeouts": {
-                            "$ref": "#/$defs/default_settings/properties/timeouts"
-                        },
-                        "request_body_substitution": {
-                            "$ref": "#/$defs/req_body_subst"
-                        }
-                    },
-                    "additionalProperties": false
-                }
-            },
-            "additionalProperties": false
+        "rules": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SubstitutionRule"
+          },
+          "title": "Rules",
+          "type": "array"
         }
+      },
+      "title": "BodySubstitutionSettings",
+      "type": "object"
     },
-    "additionalProperties": false
+    "CorsSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_origins": {
+          "default": [
+            "*"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allow Origins",
+          "type": "array"
+        },
+        "allow_credentials": {
+          "default": false,
+          "title": "Allow Credentials",
+          "type": "boolean"
+        },
+        "allow_methods": {
+          "default": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE",
+            "OPTIONS"
+          ],
+          "items": {
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "DELETE",
+              "PATCH",
+              "OPTIONS",
+              "HEAD"
+            ],
+            "type": "string"
+          },
+          "title": "Allow Methods",
+          "type": "array"
+        },
+        "allow_headers": {
+          "default": [
+            "Content-Type",
+            "Authorization"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allow Headers",
+          "type": "array"
+        }
+      },
+      "title": "CorsSettings",
+      "type": "object"
+    },
+    "DashboardSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "DashboardSettings",
+      "type": "object"
+    },
+    "KeyBlockingSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Quarantine an upstream key after the listed statuses",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "status_codes": {
+          "default": [
+            403
+          ],
+          "items": {
+            "maximum": 599,
+            "minimum": 400,
+            "type": "integer"
+          },
+          "minItems": 1,
+          "title": "Status Codes",
+          "type": "array"
+        },
+        "duration_seconds": {
+          "default": 300.0,
+          "exclusiveMinimum": 0,
+          "title": "Duration Seconds",
+          "type": "number"
+        }
+      },
+      "title": "KeyBlockingSettings",
+      "type": "object"
+    },
+    "LoggingSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "level": {
+          "default": "INFO",
+          "enum": [
+            "debug",
+            "info",
+            "warning",
+            "error",
+            "DEBUG",
+            "INFO",
+            "WARNING",
+            "ERROR"
+          ],
+          "title": "Level",
+          "type": "string"
+        },
+        "log_file": {
+          "default": "app.log",
+          "title": "Log File",
+          "type": "string"
+        }
+      },
+      "title": "LoggingSettings",
+      "type": "object"
+    },
+    "OutboundProxySettings": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Send upstream requests via a proxy",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "address": {
+          "default": "",
+          "description": "Proxy URI, e.g. socks5://user:pass@host:1080",
+          "title": "Address",
+          "type": "string"
+        }
+      },
+      "title": "OutboundProxySettings",
+      "type": "object"
+    },
+    "PolicySettings": {
+      "additionalProperties": false,
+      "description": "Settings every API has; ``default_settings`` supplies shared values.",
+      "properties": {
+        "key_variable": {
+          "default": "keys",
+          "description": "Name of the variable that holds the upstream keys",
+          "title": "Key Variable",
+          "type": "string"
+        },
+        "key_concurrency": {
+          "default": true,
+          "description": "Whether one key may serve several requests at once",
+          "title": "Key Concurrency",
+          "type": "boolean"
+        },
+        "randomness": {
+          "default": 0.0,
+          "description": "Maximum random delay in seconds before a request",
+          "minimum": 0,
+          "title": "Randomness",
+          "type": "number"
+        },
+        "load_balancing_strategy": {
+          "default": "round_robin",
+          "enum": [
+            "round_robin",
+            "random",
+            "least_requests",
+            "fastest_response",
+            "weighted"
+          ],
+          "title": "Load Balancing Strategy",
+          "type": "string"
+        },
+        "allowed_paths": {
+          "$ref": "#/$defs/AllowedPathsSettings",
+          "default": {
+            "enabled": false,
+            "mode": "whitelist",
+            "paths": [
+              "*"
+            ]
+          }
+        },
+        "allowed_methods": {
+          "default": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE",
+            "PATCH",
+            "HEAD",
+            "OPTIONS"
+          ],
+          "items": {
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "DELETE",
+              "PATCH",
+              "OPTIONS",
+              "HEAD"
+            ],
+            "type": "string"
+          },
+          "title": "Allowed Methods",
+          "type": "array"
+        },
+        "queue": {
+          "$ref": "#/$defs/QueueSettings",
+          "default": {
+            "max_size": 200,
+            "max_workers": 10,
+            "expiry_seconds": 300.0
+          }
+        },
+        "rate_limit": {
+          "$ref": "#/$defs/RateLimitSettings",
+          "default": {
+            "enabled": false,
+            "endpoint_rate_limit": "0",
+            "key_rate_limit": "0",
+            "key_rate_limits": [],
+            "ip_rate_limit": "0",
+            "user_rate_limit": "0",
+            "rate_limit_paths": [
+              "*"
+            ]
+          }
+        },
+        "retry": {
+          "$ref": "#/$defs/RetrySettings",
+          "default": {
+            "enabled": true,
+            "mode": null,
+            "attempts": 3,
+            "retry_after_seconds": 1.0,
+            "retry_status_codes": [
+              429,
+              500,
+              502,
+              503,
+              504
+            ],
+            "retry_request_methods": [
+              "GET",
+              "POST",
+              "PUT",
+              "DELETE",
+              "PATCH"
+            ]
+          }
+        },
+        "key_blocking": {
+          "$ref": "#/$defs/KeyBlockingSettings",
+          "default": {
+            "enabled": false,
+            "status_codes": [
+              403
+            ],
+            "duration_seconds": 300.0
+          }
+        },
+        "timeouts": {
+          "$ref": "#/$defs/TimeoutSettings",
+          "default": {
+            "request_timeout_seconds": 300
+          }
+        },
+        "request_body_substitution": {
+          "$ref": "#/$defs/BodySubstitutionSettings",
+          "default": {
+            "enabled": false,
+            "rules": []
+          }
+        }
+      },
+      "title": "PolicySettings",
+      "type": "object"
+    },
+    "QueueSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "max_size": {
+          "default": 200,
+          "description": "Queued requests allowed per API",
+          "minimum": 1,
+          "title": "Max Size",
+          "type": "integer"
+        },
+        "max_workers": {
+          "default": 10,
+          "description": "Concurrent upstream requests per API",
+          "minimum": 1,
+          "title": "Max Workers",
+          "type": "integer"
+        },
+        "expiry_seconds": {
+          "default": 300,
+          "description": "How long a request may wait before it expires",
+          "minimum": 1,
+          "title": "Expiry Seconds",
+          "type": "number"
+        }
+      },
+      "title": "QueueSettings",
+      "type": "object"
+    },
+    "RateLimitSettings": {
+      "additionalProperties": false,
+      "description": "Limits use the form '10/m', '1/5s', or '0' for unlimited.",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "endpoint_rate_limit": {
+          "default": "0",
+          "pattern": "^(0|(\\d+)/((\\d+[smhd])|[smhd]))$",
+          "title": "Endpoint Rate Limit",
+          "type": "string"
+        },
+        "key_rate_limit": {
+          "default": "0",
+          "pattern": "^(0|(\\d+)/((\\d+[smhd])|[smhd]))$",
+          "title": "Key Rate Limit",
+          "type": "string"
+        },
+        "key_rate_limits": {
+          "default": [],
+          "description": "Per-key limits enforced together, e.g. ['40/m', '1000/d']. Takes precedence over key_rate_limit.",
+          "items": {
+            "pattern": "^(0|(\\d+)/((\\d+[smhd])|[smhd]))$",
+            "type": "string"
+          },
+          "title": "Key Rate Limits",
+          "type": "array"
+        },
+        "ip_rate_limit": {
+          "default": "0",
+          "pattern": "^(0|(\\d+)/((\\d+[smhd])|[smhd]))$",
+          "title": "Ip Rate Limit",
+          "type": "string"
+        },
+        "user_rate_limit": {
+          "default": "0",
+          "pattern": "^(0|(\\d+)/((\\d+[smhd])|[smhd]))$",
+          "title": "User Rate Limit",
+          "type": "string"
+        },
+        "rate_limit_paths": {
+          "default": [
+            "*"
+          ],
+          "description": "Paths the limits apply to; trailing * is a prefix match",
+          "items": {
+            "type": "string"
+          },
+          "title": "Rate Limit Paths",
+          "type": "array"
+        }
+      },
+      "title": "RateLimitSettings",
+      "type": "object"
+    },
+    "RetrySettings": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "default",
+                "backoff",
+                "key_rotation"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "deprecated": true,
+          "description": "Deprecated and ignored; kept so existing configs validate.",
+          "title": "Mode"
+        },
+        "attempts": {
+          "default": 3,
+          "minimum": 0,
+          "title": "Attempts",
+          "type": "integer"
+        },
+        "retry_after_seconds": {
+          "default": 1.0,
+          "minimum": 0,
+          "title": "Retry After Seconds",
+          "type": "number"
+        },
+        "retry_status_codes": {
+          "default": [
+            429,
+            500,
+            502,
+            503,
+            504
+          ],
+          "items": {
+            "type": "integer"
+          },
+          "title": "Retry Status Codes",
+          "type": "array"
+        },
+        "retry_request_methods": {
+          "default": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE",
+            "PATCH"
+          ],
+          "items": {
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "DELETE",
+              "PATCH",
+              "OPTIONS",
+              "HEAD"
+            ],
+            "type": "string"
+          },
+          "title": "Retry Request Methods",
+          "type": "array"
+        }
+      },
+      "title": "RetrySettings",
+      "type": "object"
+    },
+    "ServerSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "api_key": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Key or keys that authenticate clients. The first one is the master key for the dashboard and config UI. Unset disables authentication.",
+          "title": "Api Key"
+        },
+        "logging": {
+          "$ref": "#/$defs/LoggingSettings",
+          "default": {
+            "enabled": true,
+            "level": "INFO",
+            "log_file": "app.log"
+          }
+        },
+        "proxy": {
+          "$ref": "#/$defs/OutboundProxySettings",
+          "default": {
+            "enabled": false,
+            "address": ""
+          }
+        },
+        "dashboard": {
+          "$ref": "#/$defs/DashboardSettings",
+          "default": {
+            "enabled": true
+          }
+        },
+        "trusted_proxies": {
+          "default": [],
+          "description": "Proxy IP addresses or CIDR networks trusted to supply client-IP headers",
+          "items": {
+            "type": "string"
+          },
+          "title": "Trusted Proxies",
+          "type": "array"
+        },
+        "cors": {
+          "$ref": "#/$defs/CorsSettings",
+          "default": {
+            "allow_origins": [
+              "*"
+            ],
+            "allow_credentials": false,
+            "allow_methods": [
+              "GET",
+              "POST",
+              "PUT",
+              "DELETE",
+              "OPTIONS"
+            ],
+            "allow_headers": [
+              "Content-Type",
+              "Authorization"
+            ]
+          }
+        },
+        "timeouts": {
+          "$ref": "#/$defs/TimeoutSettings",
+          "default": {
+            "request_timeout_seconds": 300
+          }
+        }
+      },
+      "title": "ServerSettings",
+      "type": "object"
+    },
+    "SubstitutionCondition": {
+      "properties": {
+        "field": {
+          "description": "JMESPath to the field to evaluate",
+          "title": "Field",
+          "type": "string"
+        },
+        "operator": {
+          "enum": [
+            "eq",
+            "ne",
+            "gt",
+            "lt",
+            "ge",
+            "le",
+            "in",
+            "nin",
+            "like",
+            "nlike",
+            "contains",
+            "ncontains",
+            "between",
+            "nbetween",
+            "startswith",
+            "endswith",
+            "exists",
+            "nexists",
+            "isnull",
+            "notnull"
+          ],
+          "title": "Operator",
+          "type": "string"
+        },
+        "value": {
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "field",
+        "operator"
+      ],
+      "title": "SubstitutionCondition",
+      "type": "object"
+    },
+    "SubstitutionRule": {
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "set",
+            "remove"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "path": {
+          "description": "JMESPath expression targeting the field",
+          "title": "Path",
+          "type": "string"
+        },
+        "value": {
+          "default": null,
+          "title": "Value"
+        },
+        "conditions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/SubstitutionCondition"
+          },
+          "title": "Conditions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "operation",
+        "path"
+      ],
+      "title": "SubstitutionRule",
+      "type": "object"
+    },
+    "TimeoutSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "request_timeout_seconds": {
+          "default": 300,
+          "minimum": 1,
+          "title": "Request Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "title": "TimeoutSettings",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "server": {
+      "$ref": "#/$defs/ServerSettings",
+      "default": {
+        "api_key": null,
+        "logging": {
+          "enabled": true,
+          "level": "INFO",
+          "log_file": "app.log"
+        },
+        "proxy": {
+          "address": "",
+          "enabled": false
+        },
+        "dashboard": {
+          "enabled": true
+        },
+        "trusted_proxies": [],
+        "cors": {
+          "allow_credentials": false,
+          "allow_headers": [
+            "Content-Type",
+            "Authorization"
+          ],
+          "allow_methods": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE",
+            "OPTIONS"
+          ],
+          "allow_origins": [
+            "*"
+          ]
+        },
+        "timeouts": {
+          "request_timeout_seconds": 300
+        }
+      }
+    },
+    "default_settings": {
+      "$ref": "#/$defs/PolicySettings",
+      "default": {
+        "key_variable": "keys",
+        "key_concurrency": true,
+        "randomness": 0.0,
+        "load_balancing_strategy": "round_robin",
+        "allowed_paths": {
+          "enabled": false,
+          "mode": "whitelist",
+          "paths": [
+            "*"
+          ]
+        },
+        "allowed_methods": [
+          "GET",
+          "POST",
+          "PUT",
+          "DELETE",
+          "PATCH",
+          "HEAD",
+          "OPTIONS"
+        ],
+        "queue": {
+          "expiry_seconds": 300.0,
+          "max_size": 200,
+          "max_workers": 10
+        },
+        "rate_limit": {
+          "enabled": false,
+          "endpoint_rate_limit": "0",
+          "ip_rate_limit": "0",
+          "key_rate_limit": "0",
+          "key_rate_limits": [],
+          "rate_limit_paths": [
+            "*"
+          ],
+          "user_rate_limit": "0"
+        },
+        "retry": {
+          "attempts": 3,
+          "enabled": true,
+          "mode": null,
+          "retry_after_seconds": 1.0,
+          "retry_request_methods": [
+            "GET",
+            "POST",
+            "PUT",
+            "DELETE",
+            "PATCH"
+          ],
+          "retry_status_codes": [
+            429,
+            500,
+            502,
+            503,
+            504
+          ]
+        },
+        "key_blocking": {
+          "duration_seconds": 300.0,
+          "enabled": false,
+          "status_codes": [
+            403
+          ]
+        },
+        "timeouts": {
+          "request_timeout_seconds": 300
+        },
+        "request_body_substitution": {
+          "enabled": false,
+          "rules": []
+        }
+      }
+    },
+    "apis": {
+      "minProperties": 1,
+      "patternProperties": {
+        "^[a-zA-Z0-9_-]+$": {
+          "$ref": "#/$defs/ApiSettings"
+        }
+      },
+      "title": "Apis",
+      "type": "object"
+    }
+  },
+  "required": [
+    "apis"
+  ],
+  "title": "NyaProxy Configuration",
+  "type": "object"
 }

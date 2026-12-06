@@ -6,6 +6,9 @@ Covers credential verification (``AuthManager``) and the request gate
 configured-key handling is exercised explicitly.
 """
 
+import time
+from types import SimpleNamespace
+
 import pytest
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -13,17 +16,14 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from nya.server.auth import AuthManager, AuthMiddleware
+from nya.server.auth import SESSION_COOKIE, AuthManager, AuthMiddleware, SessionStore
 
 
 class FakeConfig:
-    """Minimal stand-in for ConfigManager exposing only ``get_api_key``."""
+    """Minimal stand-in for ConfigManager exposing only ``server.api_key``."""
 
     def __init__(self, api_key):
-        self._api_key = api_key
-
-    def get_api_key(self):
-        return self._api_key
+        self.settings = SimpleNamespace(server=SimpleNamespace(api_key=api_key))
 
 
 def make_manager(api_key):
@@ -97,13 +97,33 @@ class FakeRequest:
         self.headers = headers or {}
 
 
-def test_verify_session_cookie_valid_and_invalid():
+def test_login_issues_a_session_for_the_master_key_only():
     manager = make_manager(["master-key", "other"])
-    valid = FakeRequest(cookies={"nyaproxy_api_key": "master-key"})
-    invalid = FakeRequest(cookies={"nyaproxy_api_key": "other"})
-    assert manager.verify_session_cookie(valid) is True
-    # 'other' is a valid key but not the master key -> cookie auth fails
-    assert manager.verify_session_cookie(invalid) is False
+
+    token = manager.login("master-key")
+
+    assert manager.login("other") is None
+    assert manager.login("wrong") is None
+    assert manager.verify_session_cookie(FakeRequest(cookies={SESSION_COOKIE: token}))
+    # The cookie carries a random token; the key itself is never a session.
+    assert token != "master-key"
+    assert not manager.verify_session_cookie(
+        FakeRequest(cookies={SESSION_COOKIE: "master-key"})
+    )
+
+
+def test_sessions_expire_and_can_be_cleared():
+    store = SessionStore(ttl=0.05)
+    token = store.create()
+    assert store.is_valid(token)
+
+    time.sleep(0.06)
+    assert not store.is_valid(token)
+
+    store.ttl = 60
+    fresh = store.create()
+    store.clear()
+    assert not store.is_valid(fresh)
 
 
 def test_verify_session_cookie_missing_cookie():
@@ -143,8 +163,11 @@ def build_client(api_key):
         Route("/config/api/apps", ok),
     ]
     app = Starlette(routes=routes)
-    app.add_middleware(AuthMiddleware, auth=make_manager(api_key))
-    return TestClient(app)
+    manager = make_manager(api_key)
+    app.add_middleware(AuthMiddleware, auth=manager)
+    client = TestClient(app)
+    client.auth_manager = manager
+    return client
 
 
 def test_middleware_allows_cors_preflight_requests():
@@ -169,6 +192,12 @@ def test_middleware_allows_excluded_paths_without_auth():
     assert client.get("/").status_code == 200
 
 
+@pytest.mark.parametrize("path", ["/info", "/metrics", "/docs", "/openapi.json"])
+def test_middleware_requires_a_key_for_informational_paths(path):
+    client = build_client("secret")
+    assert client.get(path).status_code == 403
+
+
 def test_middleware_open_when_no_key_configured():
     client = build_client(None)
     assert client.get("/api/v1/thing").text == "ok"
@@ -183,7 +212,7 @@ def test_middleware_accepts_valid_authorization_header():
 
 def test_middleware_accepts_valid_session_cookie():
     client = build_client("secret")
-    client.cookies.set("nyaproxy_api_key", "secret")
+    client.cookies.set(SESSION_COOKIE, client.auth_manager.login("secret"))
     assert client.get("/dashboard").status_code == 200
 
 
@@ -321,9 +350,9 @@ def test_non_master_key_still_allowed_for_proxy_traffic():
     assert resp.text == "ok"
 
 
-def test_non_master_session_cookie_cannot_reach_admin_surfaces():
+def test_a_key_in_the_session_cookie_is_not_a_session():
     client = build_client(["master", "app-key"])
-    client.cookies.set("nyaproxy_api_key", "app-key")
+    client.cookies.set(SESSION_COOKIE, "master")
     assert client.get("/dashboard").status_code == 401
 
 

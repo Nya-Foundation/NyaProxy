@@ -57,6 +57,19 @@ def test_client_disconnect_midstream_releases_the_key(proxy_server):
     )
 
 
+def test_client_gone_before_the_response_releases_the_key(proxy_server):
+    """A client that gives up on a slow upstream must not keep the key busy."""
+    proxy_url = proxy_server(key_concurrency=False, keys=("only-key",))
+
+    with pytest.raises(httpx.TimeoutException):
+        httpx.get(
+            f"{proxy_url}/api/mock/sleep-5000", headers=proxy_headers(), timeout=0.3
+        )
+
+    after = httpx.get(f"{proxy_url}/api/mock/plain", headers=proxy_headers(), timeout=2)
+    assert after.status_code == 200
+
+
 def test_midstream_upstream_failure_releases_the_key(proxy_server):
     """An upstream that dies mid-stream must not strand the credential either."""
     proxy_url = proxy_server(
