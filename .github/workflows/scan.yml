@@ -2,7 +2,7 @@ name: Dependency and Code Scan
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
     paths:
       - 'nya/**'
       - 'pyproject.toml'
@@ -10,7 +10,6 @@ on:
       - 'Dockerfile'
       - '.github/workflows/scan.yml'
   pull_request:
-    branches: [main, dev]
     paths:
       - 'nya/**'
       - 'pyproject.toml'

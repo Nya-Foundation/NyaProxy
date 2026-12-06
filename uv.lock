@@ -3,8 +3,8 @@ revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version < '3.12' or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
 ]
 
@@ -815,13 +815,11 @@ dependencies = [
 dev = [
     { name = "build" },
     { name = "httpx2" },
+    { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
     { name = "pyyaml" },
-]
-lint = [
-    { name = "mypy" },
     { name = "ruff" },
     { name = "types-pyyaml" },
 ]
@@ -833,7 +831,7 @@ requires-dist = [
     { name = "httpx", extras = ["socks"], specifier = ">=0.28.0" },
     { name = "httpx2", marker = "extra == 'dev'", specifier = ">=2.0.0" },
     { name = "jmespath", specifier = ">=1.1.0" },
-    { name = "mypy", marker = "extra == 'lint'", specifier = ">=1.14.0" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.14.0" },
     { name = "nacho-python", extras = ["remote", "schema", "server"], specifier = ">=1.1.1,<2" },
     { name = "orjson", specifier = ">=3.11,<4" },
     { name = "prometheus-client", specifier = ">=0.25.0" },
@@ -842,11 +840,11 @@ requires-dist = [
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.24.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6.0.0" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.2" },
-    { name = "ruff", marker = "extra == 'lint'", specifier = ">=0.15.0" },
-    { name = "types-pyyaml", marker = "extra == 'lint'" },
+    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.15.0" },
+    { name = "types-pyyaml", marker = "extra == 'dev'" },
     { name = "uvicorn", specifier = ">=0.51.0" },
 ]
-provides-extras = ["dev", "lint"]
+provides-extras = ["dev"]
 
 [[package]]
 name = "opentelemetry-api"

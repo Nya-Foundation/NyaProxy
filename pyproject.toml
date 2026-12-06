@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nya-proxy"
 version = "0.8.2"
-description = "A lightweight, flexible API proxy with dynamic token rotation, load balancing, and rate limiting capabilities."
+description = "A lightweight API proxy that rotates a pool of upstream keys, with rate limiting, queueing, and failover."
 readme = "README.md"
 authors = [
     {name = "Nya Foundation Team (k3scat)", email = "k3scat@gmail.com"},
@@ -13,8 +13,9 @@ authors = [
 license = "MIT"
 license-files = ["LICENSE"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
+    "Topic :: Internet :: Proxy Servers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -42,12 +43,26 @@ dev = [
     # Starlette's TestClient prefers httpx2 on current releases.
     "httpx2>=2.0.0",
     "pyyaml>=6.0.2",
-]
-lint = [
     "mypy>=1.14.0",
     "ruff>=0.15.0",
     "types-pyyaml",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Nya-Foundation/NyaProxy"
+Documentation = "https://github.com/Nya-Foundation/NyaProxy#documentation"
+Changelog = "https://github.com/Nya-Foundation/NyaProxy/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Nya-Foundation/NyaProxy/issues"
+
+[project.scripts]
+nyaproxy = "nya.server.app:main"
+
+[tool.setuptools.packages.find]
+include = ["nya*"]
+
+[tool.setuptools.package-data]
+"nya" = ["config.yaml", "schema.json"]
+"nya.html" = ["*.html", "favicon.ico", "static/**/*"]
 
 [tool.ruff]
 target-version = "py311"
@@ -68,53 +83,21 @@ ignore_missing_imports = true
 plugins = ["pydantic.mypy"]
 files = ["nya"]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--cov=nya --cov-report=term-missing"
+markers = [
+    "e2e: starts a real NyaProxy process and local mock upstreams",
+]
+
 [tool.coverage.run]
 source = ["nya"]
-omit = ["tests/*"]
 data_file = "reports/.coverage"
-
-[tool.coverage.html]
-directory = "reports/htmlcov"
 
 [tool.coverage.xml]
 output = "reports/coverage.xml"
-
-[tool.coverage.report]
-exclude_lines = [
-    "pragma: no cover",
-    "def __repr__",
-    "if self.debug:",
-    "raise NotImplementedError",
-    "if __name__ == .__main__.:",
-    "pass",
-    "raise ImportError"
-]
-
-
-[project.urls]
-"Homepage" = "https://github.com/Nya-Foundation/nyaproxy"
-"Bug Tracker" = "https://github.com/Nya-Foundation/nyaproxy/issues"
-
-[project.scripts]
-nyaproxy = "nya.server.app:main"
-
-
-[tool.setuptools]
-package-dir = {"" = "."}  # Use current directory as source root
-include-package-data = true
-
-[tool.setuptools.packages.find]
-where = ["."]  # Root directory for discovery
-include = ["nya*"] # Include nya and its subpackages
-
-
-[tool.setuptools.package-data]
-"nya" = ["config.yaml", "schema.json"]
-"nya.html" = ["*.html", 'favicon.ico', "static/**/*"]
-
-[tool.setuptools.exclude-package-data]
-"*" = ["*.pyc", "*.pyo", "__pycache__/*"]
-
 
 [tool.semantic_release]
 tag_format = "v{version}"
