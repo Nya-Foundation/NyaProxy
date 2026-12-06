@@ -8,6 +8,7 @@ import pytest
 import yaml
 from starlette.responses import Response
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from nya.server import app as server_app
 from nya.server.app import NyaProxyApp
@@ -81,6 +82,47 @@ def test_info_metrics_proxy_and_admin_surfaces(running):
     assert (
         client.get("/dashboard/api/queue", headers={"Authorization": "Bearer client"})
     ).status_code == 401
+
+
+def test_browser_login_uses_a_session_cookie_that_never_holds_the_key(running):
+    nya_app, client, _ = running
+
+    assert client.get("/dashboard/").status_code == 401
+    assert client.post("/login", json={"key": "client"}).status_code == 401
+    assert client.post("/login", json={}).status_code == 400
+
+    over_https = client.post("/login", json={"key": "master", "secure": True})
+    assert "; Secure" in over_https.headers["set-cookie"]
+
+    response = client.post("/login", json={"key": "master"})
+    cookie = response.headers["set-cookie"]
+
+    assert response.status_code == 204
+    assert "master" not in cookie
+    assert "HttpOnly" in cookie and "SameSite=strict" in cookie
+    assert client.get("/dashboard/").status_code == 200
+    assert client.get("/config/ui").status_code == 200
+
+    nya_app.config.client.set("server.api_key", ["rotated"])
+    assert wait_until(lambda: client.get("/dashboard/").status_code == 401)
+
+
+def test_config_editor_websocket_requires_credentials(running):
+    """The editor streams the whole configuration, upstream keys included."""
+    _, client, _ = running
+
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/config/ws/NyaProxy"):
+            pass
+
+    with client.websocket_connect("/config/ws/NyaProxy", headers=AUTH) as ws:
+        assert ws.receive_json()["data"]["apis"]["mock"]["variables"] == {
+            "keys": ["k1"]
+        }
+
+    client.post("/login", json={"key": "master"})
+    with client.websocket_connect("/config/ws/NyaProxy") as ws:
+        assert ws.receive_json()["type"] == "initial_config"
 
 
 def test_dashboard_can_be_disabled(tmp_path):
@@ -163,7 +205,6 @@ def test_key_change_applies_live_and_cors_change_asks_for_a_restart(running, cap
 
     assert client.get("/info", headers=AUTH).status_code == 403
     assert client.get("/info", headers={"Authorization": "Bearer rotated"}).is_success
-    assert nya_app.config.orchestrator.auth.api_key == "rotated"
 
 
 def test_limiter_state_survives_a_restart(tmp_path):

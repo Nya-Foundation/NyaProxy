@@ -17,7 +17,7 @@ from typing import Optional
 import uvicorn
 from fastapi import FastAPI, Request
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from .. import __version__
 from ..common.constants import DEFAULT_CONFIG_NAME, DEFAULT_HOST, DEFAULT_PORT
@@ -30,7 +30,7 @@ from ..core.proxy import NyaProxyCore
 from ..dashboard.api import DashboardAPI
 from ..services.metrics import PROMETHEUS_CONTENT_TYPE, MetricsCollector
 from ..services.state import load_state, resolve_state_path, save_state
-from .auth import AuthManager, AuthMiddleware
+from .auth import SESSION_COOKIE, SESSION_TTL_SECONDS, AuthManager, AuthMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +125,31 @@ class NyaProxyApp:
         async def health():
             return {"status": "ok"}
 
+        @app.post("/login", include_in_schema=False)
+        async def login(request: Request):
+            """Exchange the master key for a session cookie."""
+            try:
+                body = await request.json()
+                key, secure = str(body["key"]), bool(body.get("secure"))
+            except Exception:
+                return JSONResponse(status_code=400, content={"error": "Bad request"})
+
+            token = self.auth.login(key)
+            if token is None:
+                return JSONResponse(status_code=401, content={"error": "Invalid key"})
+
+            response = Response(status_code=204)
+            response.set_cookie(
+                SESSION_COOKIE,
+                token,
+                max_age=SESSION_TTL_SECONDS,
+                path=request.scope.get("root_path") or "/",
+                httponly=True,
+                samesite="strict",
+                secure=secure,
+            )
+            return response
+
         @app.get("/info")
         async def info():
             """Get information about the proxy."""
@@ -199,7 +224,6 @@ class NyaProxyApp:
         self.dashboard.set_metrics_collector(self.metrics_collector)
         self.dashboard.set_request_queue(self.core.request_queue)
         self.dashboard.set_config_manager(self.config)
-        self.dashboard.app.add_middleware(AuthMiddleware, auth=self.auth)
 
         app.mount("/dashboard", self.dashboard.app, name="dashboard_app")
         logger.info(f"Dashboard at http://{self.host}:{self.port}/dashboard")
@@ -229,6 +253,8 @@ class NyaProxyApp:
         """
         if old.server.logging != new.server.logging:
             self.init_logging()
+        if old.server.api_key != new.server.api_key:
+            self.auth.sessions.clear()
         self.core.apply_settings(new)
         self._warn_if_unauthenticated()
 

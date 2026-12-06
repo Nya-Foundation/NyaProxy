@@ -106,14 +106,8 @@ class ConfigManager:
 
     def _on_change(self, **_) -> None:
         """Swap in settings built from the changed configuration."""
-        old, self.settings = (
-            self.settings,
-            Settings.model_validate(self.client.get_all()),
-        )
-        new = self.settings
-        guard = getattr(self.orchestrator, "auth", None)
-        if guard is not None:
-            guard.api_key = new.server.master_key
+        old = self.settings
+        new = self.settings = Settings.model_validate(self.client.get_all())
         for listener in self._listeners:
             listener(old, new)
 
@@ -121,9 +115,7 @@ class ConfigManager:
         """The browser config editor, available only for a local file."""
         if self.remote_url:
             return None
-        # The editor is an admin surface, so it gets the master key only.
-        return NachoOrchestrator(
-            apps={"NyaProxy": self.client},
-            logger=logger,
-            api_key=self.settings.server.master_key,
-        )
+        # No key of its own: NyaProxy's AuthMiddleware sits in front of the
+        # mount and guards its HTTP routes and its WebSocket alike, so the
+        # browser never has to hold the master key for the editor.
+        return NachoOrchestrator(apps={"NyaProxy": self.client}, logger=logger)

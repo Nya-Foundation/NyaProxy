@@ -356,6 +356,7 @@ NyaProxy is a transparent, protocol-agnostic key-pool proxy: it forwards request
 - **If `server.api_key` is not set, authentication is disabled entirely** — every endpoint (including the config UI) is open to anyone who can reach the port. The default bind is loopback, and NyaProxy refuses to start on any other host without a key unless you pass `--allow-unauthenticated`.
 - `server.trusted_proxies` controls which proxy IPs or CIDR networks may supply client-IP forwarding headers. Leave it empty unless NyaProxy is behind a proxy you control.
 - The first key in `server.api_key` is the master key, required for the dashboard and configuration UI. Additional keys can be handed to applications for proxy traffic only.
+- Signing in to the dashboard or configuration UI exchanges the master key for a two-hour session cookie. The cookie holds a random token and is not readable by scripts; the key itself is never stored in the browser. Sessions end when NyaProxy restarts or the master key changes.
 - Do not share upstream provider credentials with clients — keep them in the NyaProxy config or your deployment's secret manager.
 - Restrict `server.cors.allow_origins` to trusted origins when browsers call the proxy with credentials.
 - Use `allowed_paths` and `allowed_methods` to limit what clients can call.

@@ -24,14 +24,14 @@ def write_config(tmp_path, **root):
     return str(path)
 
 
-def test_loads_typed_settings_and_builds_the_editor_with_the_master_key(tmp_path):
+def test_loads_typed_settings_and_builds_an_editor_without_its_own_key(tmp_path):
     path = write_config(tmp_path, server={"api_key": ["master", "client"]})
 
     manager = ConfigManager(config_path=path)
 
     assert manager.api("mock").endpoint == "https://upstream.test"
     assert manager.settings.server.master_key == "master"
-    assert manager.orchestrator.auth.api_key == "master"
+    assert manager.orchestrator.auth is None
 
 
 def test_missing_config_file_is_a_configuration_error(tmp_path):
