@@ -6,6 +6,7 @@ from starlette.responses import Response
 from nya.common.exceptions import (
     QueueFullError,
     ReachedMaxQuotaError,
+    ReachedMaxRetriesError,
 )
 from nya.core.proxy import NyaProxyCore
 from tests.unit.core_helpers import CoreConfig, make_request
@@ -56,6 +57,7 @@ async def test_proxy_core_maps_known_exceptions_to_responses():
     core = NyaProxyCore(config)
 
     for exc, expected in [
+        (ReachedMaxRetriesError("mock", 2), 429),
         (ReachedMaxQuotaError("mock", 3), 429),
         (RuntimeError("boom"), 500),
     ]:

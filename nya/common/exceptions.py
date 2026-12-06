@@ -70,6 +70,19 @@ class MissingAPIKeyError(NyaProxyStatus):
         super().__init__(f"NyaProxy: Missing API key for {api_name}")
 
 
+class ReachedMaxRetriesError(NyaProxyStatus):
+    """
+    Exception raised when the maximum number of retries is reached.
+    """
+
+    def __init__(self, api_name: str, max_retries: int):
+        self.api_name = api_name
+        self.max_retries = max_retries
+        super().__init__(
+            f"NyaProxy: Reached maximum retries ({max_retries}) for {api_name}"
+        )
+
+
 class ReachedMaxQuotaError(NyaProxyStatus):
     """
     Exception raised when the available quota for an API is exhausted.

@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from ..common.exceptions import (
     QueueFullError,
     ReachedMaxQuotaError,
+    ReachedMaxRetriesError,
     RequestExpiredError,
 )
 from .control import TrafficManager
@@ -87,12 +88,12 @@ class NyaProxyCore:
                 {"Retry-After": str(math.ceil(e.wait_time))} if e.wait_time else None
             )
             return self._error_response(e.message, 429, headers)
+        except ReachedMaxRetriesError as e:
+            return self._error_response(e.message, 429)
         except QueueFullError as e:
             return self._error_response(e.message, 503)
-        except RequestExpiredError:
+        except (TimeoutError, RequestExpiredError):
             return self._error_response("NyaProxy: Request timed out in queue", 504)
-        except TimeoutError:
-            return self._error_response("NyaProxy: Request timed out", 504)
         except httpx.TimeoutException:
             return self._error_response("NyaProxy: Upstream request timed out", 504)
         except httpx.TransportError as e:

@@ -231,7 +231,7 @@ Formats: `10/s`, `60/m`, `1000/h`, `5000/d`, `1/15s` (one request per 15 seconds
 
 ## Retries and Failover
 
-When an upstream response matches `retry_status_codes` (and the method is in `retry_request_methods`), NyaProxy cools the failing key down for `retry_after_seconds`, rotates to the next available key, and retries up to `attempts` times — without blocking other traffic on the same API. If every attempt fails, the client receives the upstream's last response unchanged; upstream connection failures and timeouts surface as `502` and `504` respectively.
+When an upstream response matches `retry_status_codes` (and the method is in `retry_request_methods`), NyaProxy cools the failing key down for `retry_after_seconds`, rotates to the next available key, and retries up to `attempts` times — without blocking other traffic on the same API. If every attempt fails, the client receives `429`; upstream connection failures and timeouts surface as `502` and `504` respectively.
 
 ## Key Quarantine
 

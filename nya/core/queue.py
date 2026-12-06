@@ -13,6 +13,7 @@ from ..common.constants import QUEUE_WAIT_HEARTBEAT_SECONDS
 from ..common.exceptions import (
     QueueFullError,
     ReachedMaxQuotaError,
+    ReachedMaxRetriesError,
     RequestExpiredError,
 )
 from .streaming import UpstreamStreamingResponse
@@ -287,17 +288,14 @@ class RequestQueue:
             return
 
         status_code = response.status_code
-        retry = request.settings.retry
         if status_code >= 400:
             lease.release(refund=True)
             self._block_key_for_status(request, lease, status_code)
             if self._should_retry(request, status_code):
-                lease.block_key(retry.retry_after_seconds)
-                # Out of attempts: the client gets the upstream's own answer.
-                if request.attempts < retry.attempts:
-                    await self._discard(response)
-                    self._schedule_retry(request)
-                    return
+                lease.block_key(request.settings.retry.retry_after_seconds)
+                await self._discard(response)
+                self._schedule_retry(request)
+                return
         elif isinstance(response, UpstreamStreamingResponse):
             response.on_close(lease.complete)
         else:
@@ -335,13 +333,23 @@ class RequestQueue:
 
     def _schedule_retry(self, request: "ProxyRequest") -> None:
         """
-        Re-queue the request after the retry delay.
+        Re-queue the request after the retry delay, or fail it when out of
+        attempts.
 
         The delay runs in its own task so the worker is free for other
         traffic while the request waits.
         """
         api_name = request.api_name
         retry = request.settings.retry
+
+        if request.future.done():
+            return
+
+        if request.attempts >= retry.attempts:
+            request.future.set_exception(
+                ReachedMaxRetriesError(api_name, retry.attempts)
+            )
+            return
 
         delay = random.uniform(
             0.8 * retry.retry_after_seconds, 1.6 * retry.retry_after_seconds
