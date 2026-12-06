@@ -64,7 +64,7 @@ On first run, NyaProxy creates a starter `config.yaml` in the current directory 
 
 Then open:
 
-- `http://<host>:8080/config` — configuration UI with validation
+- `http://<host>:8080/config/ui` — configuration UI with validation
 - `http://<host>:8080/dashboard` — metrics, request history, and queue status
 - `http://<host>:8080/info` — configured API list and service status
 
@@ -334,7 +334,7 @@ See [Request Body Substitution](docs/request_body_substitution.md) for the full 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
 | `/api/<api_name>/<path>` | proxy key | Proxy requests to configured upstream APIs |
-| `/config` | master key | Edit and validate configuration in the browser |
+| `/config/ui` | master key | Edit and validate configuration in the browser (`/config` itself is the editor's JSON API) |
 | `/dashboard` | master key | Metrics, request history, key usage, and queue state; queues can be cleared and metrics reset |
 | `/health` | none | Liveness check for load balancers and orchestrators |
 | `/info` | proxy key | Configured API list and service status |

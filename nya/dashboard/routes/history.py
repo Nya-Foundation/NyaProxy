@@ -103,7 +103,7 @@ def _history_entry_matches(
     if status_code and entry.get("status_code") != status_code:
         return False
     # When a response-time filter is active, entries with no recorded
-    # elapsed_ms are excluded (preserving the original route behaviour).
+    # elapsed_ms are excluded.
     if min_response_time and (
         "elapsed_ms" not in entry or entry.get("elapsed_ms", 0) < min_response_time
     ):

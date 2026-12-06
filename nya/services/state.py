@@ -1,9 +1,8 @@
 """
 Durable runtime state across restarts.
 
-Restarting is how NyaProxy applies a configuration change, so anything the
-gateway relies on to enforce quotas has to outlive the process. Without this,
-every edit (and every deploy, and every crash) would hand out a fresh burst
+Anything the gateway relies on to enforce quotas has to outlive the process.
+Without this, every deploy and every crash would hand out a fresh burst
 allowance and release every quarantined key.
 
 Only rate-limit windows and key cool-downs are stored. In-flight and queued
