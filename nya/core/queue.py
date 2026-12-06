@@ -6,7 +6,8 @@ import asyncio
 import logging
 import random
 import time
-from typing import TYPE_CHECKING, Awaitable, Callable, Dict, List, Optional, Set
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Optional
 
 from ..common.constants import QUEUE_WAIT_HEARTBEAT_SECONDS
 from ..common.exceptions import (
@@ -45,24 +46,24 @@ class RequestQueue:
         self._processor = processor
         self.metrics_collector = metrics_collector
 
-        self._queues: Dict[str, asyncio.PriorityQueue] = {}
-        self._worker_tasks: Dict[str, List[asyncio.Task]] = {}
+        self._queues: dict[str, asyncio.PriorityQueue] = {}
+        self._worker_tasks: dict[str, list[asyncio.Task]] = {}
         # Workers between claiming a request and finishing it, and the ones
         # told to stop once they have: shrinking a pool never drops a request.
-        self._busy: Set[asyncio.Task] = set()
-        self._retiring: Set[asyncio.Task] = set()
+        self._busy: set[asyncio.Task] = set()
+        self._retiring: set[asyncio.Task] = set()
 
         # Delayed retries are not in the priority queue while they sleep, so
         # they are tracked here for queue-control and shutdown to cancel.
-        self._retry_tasks: Dict[asyncio.Task, "ProxyRequest"] = {}
+        self._retry_tasks: dict[asyncio.Task, ProxyRequest] = {}
 
         # Requests a worker has claimed and is holding until a key or quota
         # frees. They have left the priority queue, so qsize() alone would
         # under-report the work that is waiting.
-        self._waiting: Dict[str, int] = {}
+        self._waiting: dict[str, int] = {}
 
     async def enqueue_request(
-        self, request: "ProxyRequest", priority: Optional[int] = None
+        self, request: "ProxyRequest", priority: int | None = None
     ) -> asyncio.Future:
         """
         Queue a prepared request; the returned future resolves to its response.
@@ -112,7 +113,7 @@ class RequestQueue:
         queue = self._queues[api_name]
 
         while task not in self._retiring:
-            request: "ProxyRequest" = await queue.get()
+            request: ProxyRequest = await queue.get()
             self._busy.add(task)
             try:
                 await self._handle_claimed_request(api_name, request)
@@ -401,10 +402,10 @@ class RequestQueue:
             total += await self.clear_queue(api_name)
         return total
 
-    def get_all_queue_sizes(self) -> Dict[str, int]:
+    def get_all_queue_sizes(self) -> dict[str, int]:
         return {api_name: queue.qsize() for api_name, queue in self._queues.items()}
 
-    def get_all_waiting_counts(self) -> Dict[str, int]:
+    def get_all_waiting_counts(self) -> dict[str, int]:
         """Requests a worker is holding while it waits for a key or quota."""
         return {
             api_name: count for api_name, count in self._waiting.items() if count > 0

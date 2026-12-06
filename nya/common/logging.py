@@ -19,7 +19,6 @@ import logging
 import logging.handlers
 import os
 import sys
-from typing import Optional
 
 #: Shared line format. ``levelcolor`` is filled in by the formatter so the
 #: level can be padded before any escape codes are added.
@@ -78,7 +77,7 @@ def _supports_color(stream) -> bool:
 
 def configure_logging(
     level: str = "INFO",
-    log_file: Optional[str] = None,
+    log_file: str | None = None,
     enabled: bool = True,
 ) -> None:
     """

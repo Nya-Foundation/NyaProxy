@@ -4,7 +4,7 @@ Formatting helpers: JSON serialization and human-readable durations.
 
 import json
 from collections.abc import Mapping
-from typing import Any, Optional
+from typing import Any
 
 import orjson
 
@@ -12,7 +12,7 @@ __all__ = ["json_safe_dumps", "format_elapsed_time"]
 
 
 def json_safe_dumps(
-    obj: Any, indent: Optional[int] = 4, ensure_ascii: bool = False
+    obj: Any, indent: int | None = 4, ensure_ascii: bool = False
 ) -> str:
     """
     Safely convert Python objects to a JSON string.

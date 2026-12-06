@@ -4,6 +4,7 @@ import asyncio
 
 import pytest
 from httpx import Headers
+from starlette.requests import ClientDisconnect
 
 from nya.core.streaming import (
     UpstreamStreamingResponse,
@@ -70,7 +71,7 @@ async def test_client_gone_before_the_body_still_closes_the_upstream():
     async def send(message):
         raise OSError("client disconnected")
 
-    with pytest.raises(BaseException):
+    with pytest.raises((OSError, ClientDisconnect)):
         await response(SCOPE, never_disconnects, send)
 
     assert upstream.closed and closed == [True]

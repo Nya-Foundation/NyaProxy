@@ -182,12 +182,12 @@ response = requests.post(
     "http://localhost:8080/api/openai/chat/completions",
     headers={
         "Content-Type": "application/json",
-        "Authorization": "Bearer your-secure-master-key"
+        "Authorization": "Bearer your-secure-master-key",
     },
     json={
         "model": "gpt-3.5-turbo",
-        "messages": [{"role": "user", "content": "Say hello!"}]
-    }
+        "messages": [{"role": "user", "content": "Say hello!"}],
+    },
 )
 
 print(response.json())

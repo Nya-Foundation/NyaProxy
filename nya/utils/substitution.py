@@ -9,7 +9,7 @@ is an internal helper for that engine.
 import json
 import logging
 import re
-from typing import Any, Dict, List, Union
+from typing import Any
 
 import jmespath
 import orjson
@@ -21,8 +21,8 @@ __all__ = ["apply_body_substitutions"]
 
 
 def apply_body_substitutions(
-    body: Union[Dict, List, str, bytes], rules: List[Dict]
-) -> Union[Dict, List, str, bytes]:
+    body: dict | list | str | bytes, rules: list[dict]
+) -> dict | list | str | bytes:
     """
     Apply JMESPath-based substitution rules to modify a JSON request body.
 
@@ -98,7 +98,7 @@ def apply_body_substitutions(
     return result
 
 
-def _check_rule_conditions(body: Union[Dict, List], conditions: List[Dict]) -> bool:
+def _check_rule_conditions(body: dict | list, conditions: list[dict]) -> bool:
     """
     Check if all conditions are met for a rule to be applied.
 
@@ -301,7 +301,7 @@ def _contains_value(field_value: Any, target_value: Any) -> bool:
     return field_value == target_value
 
 
-def _set_field(body: Union[Dict, List], path: str, value: Any) -> Union[Dict, List]:
+def _set_field(body: dict | list, path: str, value: Any) -> dict | list:
     """
     Set a field in the JSON body at the specified path.
     Creates the field if it doesn't exist, or replaces it if it does.
@@ -388,7 +388,7 @@ def _set_field(body: Union[Dict, List], path: str, value: Any) -> Union[Dict, Li
     return result
 
 
-def _remove_field(body: Union[Dict, List], path: str) -> Union[Dict, List]:
+def _remove_field(body: dict | list, path: str) -> dict | list:
     """
     Remove a field from the JSON body at the specified path.
 
@@ -463,7 +463,7 @@ def _remove_field(body: Union[Dict, List], path: str) -> Union[Dict, List]:
     return result
 
 
-def _process_value_references(value: Any, original_body: Union[Dict, List]) -> Any:
+def _process_value_references(value: Any, original_body: dict | list) -> Any:
     """
     Process a value for any references to the original body using ${{path}} notation.
 

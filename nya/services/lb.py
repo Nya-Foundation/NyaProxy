@@ -4,7 +4,8 @@ Load balancer for selecting API keys based on various strategies.
 
 import logging
 import random
-from typing import Callable, Dict, List, Optional, TypeVar
+from collections.abc import Callable
+from typing import TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,7 @@ class LoadBalancer:
 
     def __init__(
         self,
-        keys: List[str],
+        keys: list[str],
         strategy: str = "round_robin",
     ):
         """
@@ -53,11 +54,11 @@ class LoadBalancer:
 
         # Initialize metrics data
         self.requests_count = {key: 0 for key in self.keys}
-        self.response_times: Dict[str, List[float]] = {key: [] for key in self.keys}
+        self.response_times: dict[str, list[float]] = {key: [] for key in self.keys}
         self.weights = [1] * len(self.keys)  # Default to equal weights
         self.current_index = 0  # Used for round_robin strategy
 
-    def next(self, strategy: Optional[str] = None) -> str:
+    def next(self, strategy: str | None = None) -> str:
         """
         Get the next key based on the selected load balancing strategy.
 
@@ -74,7 +75,7 @@ class LoadBalancer:
         selected = strategy_func()
         return selected
 
-    def _get_strategy_function(self, strategy: Optional[str]) -> Callable[[], str]:
+    def _get_strategy_function(self, strategy: str | None) -> Callable[[], str]:
         """
         Get the strategy function based on selected strategy.
         """
@@ -153,7 +154,7 @@ class LoadBalancer:
 
         return random.choices(self.keys, weights=weights, k=1)[0]
 
-    def set_weights(self, weights: List[int]) -> None:
+    def set_weights(self, weights: list[int]) -> None:
         """
         Set weights for weighted load balancing.
         """

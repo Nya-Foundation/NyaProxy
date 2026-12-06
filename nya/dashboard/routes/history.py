@@ -7,7 +7,7 @@ via the ``/metrics`` endpoint.
 """
 
 import logging
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse
@@ -30,13 +30,13 @@ def register_history_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
 
     @app.get("/api/history")
     async def get_request_history(
-        api_name: Optional[str] = None,
-        key_id: Optional[str] = None,
-        status_code: Optional[int] = None,
-        min_response_time: Optional[float] = None,
-        max_response_time: Optional[float] = None,
+        api_name: str | None = None,
+        key_id: str | None = None,
+        status_code: int | None = None,
+        min_response_time: float | None = None,
+        max_response_time: float | None = None,
         count: int = Query(2000, gt=0, le=5000),
-        type: Optional[str] = "response",
+        type: str | None = "response",
     ):
         """Get recent request history with advanced filtering options."""
         if not dashboard.metrics_collector:
@@ -84,14 +84,14 @@ def register_history_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
 
 
 def _history_entry_matches(
-    entry: Dict[str, Any],
+    entry: dict[str, Any],
     *,
-    type: Optional[str],
-    api_name: Optional[str],
-    key_id: Optional[str],
-    status_code: Optional[int],
-    min_response_time: Optional[float],
-    max_response_time: Optional[float],
+    type: str | None,
+    api_name: str | None,
+    key_id: str | None,
+    status_code: int | None,
+    min_response_time: float | None,
+    max_response_time: float | None,
 ) -> bool:
     """Return True if a history entry passes every active filter."""
     if type and entry.get("type") != type:

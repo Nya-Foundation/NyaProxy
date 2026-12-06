@@ -3,7 +3,7 @@ Secret redaction helpers for safe logging and metrics.
 """
 
 from collections.abc import Mapping
-from typing import Any, Optional
+from typing import Any
 
 __all__ = ["SENSITIVE_FIELD_NAMES", "mask_secret", "redact_sensitive_data"]
 
@@ -25,7 +25,7 @@ SENSITIVE_FIELD_NAMES = {
 }
 
 
-def mask_secret(secret: Optional[str]) -> str:
+def mask_secret(secret: str | None) -> str:
     """
     Produce a non-reversible identifier for a secret, safe for logs/metrics.
 

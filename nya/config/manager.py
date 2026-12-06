@@ -7,7 +7,7 @@ NyaProxy reads ``ConfigManager.settings`` and never touches Nacho directly.
 
 import logging
 import os
-from typing import Callable, List, Optional
+from collections.abc import Callable
 
 from nacho import FileStorageBackend, Nacho, NachoOrchestrator, RemoteStorageBackend
 from nacho import ValidationError as SchemaValidationError
@@ -30,10 +30,10 @@ def _check_settings(data: dict) -> None:
 class ConfigManager:
     def __init__(
         self,
-        config_path: Optional[str] = None,
-        remote_url: Optional[str] = None,
-        remote_api_key: Optional[str] = None,
-        remote_app_name: Optional[str] = None,
+        config_path: str | None = None,
+        remote_url: str | None = None,
+        remote_api_key: str | None = None,
+        remote_app_name: str | None = None,
     ):
         """
         Args:
@@ -80,7 +80,7 @@ class ConfigManager:
 
         self.settings = Settings.model_validate(self.client.get_all())
 
-        self._listeners: List[Callable[[Settings, Settings], None]] = []
+        self._listeners: list[Callable[[Settings, Settings], None]] = []
         self.client.on_change("@global", priority=10)(self._on_change)
 
         self.orchestrator = self._init_orchestrator()
@@ -111,7 +111,7 @@ class ConfigManager:
         for listener in self._listeners:
             listener(old, new)
 
-    def _init_orchestrator(self) -> Optional[NachoOrchestrator]:
+    def _init_orchestrator(self) -> NachoOrchestrator | None:
         """The browser config editor, available only for a local file."""
         if self.remote_url:
             return None

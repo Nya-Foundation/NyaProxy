@@ -32,7 +32,7 @@ def register_page_routes(app: FastAPI, dashboard: "DashboardAPI") -> None:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to load index.html",
-            )
+            ) from None
 
     @app.get("/favicon.ico")
     async def favicon():

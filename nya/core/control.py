@@ -4,7 +4,7 @@ Key selection and quota tracking for upstream APIs.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any
 
 from ..services.lb import LoadBalancer
 from ..services.limit import RateLimiter
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 #: (api_name, scope, identity). Scope is one of "endpoint", "key", "ip",
 #: "user"; identity is the key, IP, or user, and empty for "endpoint".
-LimiterKey = Tuple[str, str, str]
+LimiterKey = tuple[str, str, str]
 
 #: Per-client scopes grow with traffic and are pruned when idle.
 _CLIENT_SCOPES = ("ip", "user")
@@ -41,7 +41,7 @@ class Lease:
         api_name: str,
         key: str,
         key_limiter: RateLimiter,
-        quota_limiters: Tuple[RateLimiter, ...],
+        quota_limiters: tuple[RateLimiter, ...],
         balancer: LoadBalancer,
     ):
         self.key = key
@@ -93,21 +93,21 @@ class TrafficManager:
     """
 
     def __init__(self) -> None:
-        self.load_balancers: Dict[str, LoadBalancer] = {}
+        self.load_balancers: dict[str, LoadBalancer] = {}
         # What each balancer was built from, to rebuild it when that changes.
-        self._balancer_sources: Dict[str, tuple] = {}
-        self.rate_limiters: Dict[LimiterKey, RateLimiter] = {}
+        self._balancer_sources: dict[str, tuple] = {}
+        self.rate_limiters: dict[LimiterKey, RateLimiter] = {}
         self._limiter_prune_interval_seconds = 60.0
         self._last_limiter_prune = 0.0
         # Limiter state carried over from a previous process, applied lazily
         # as each limiter is recreated. See import_state.
-        self._restorable_state: Dict[str, Any] = {}
+        self._restorable_state: dict[str, Any] = {}
 
         self._lock = asyncio.Lock()
         # One wakeup channel per API, sharing the traffic lock so that a
         # waiter's check-then-wait and a releaser's grant-then-notify are
         # serialized: a release can never slip between the two.
-        self._wait_conditions: Dict[str, asyncio.Condition] = {}
+        self._wait_conditions: dict[str, asyncio.Condition] = {}
 
     # ------------------------------------------------------------ registries
 
@@ -189,7 +189,7 @@ class TrafficManager:
 
     # ------------------------------------------------------------ persistence
 
-    def export_state(self) -> Dict[str, Any]:
+    def export_state(self) -> dict[str, Any]:
         """
         Snapshot limiter state for the next process, so a restart does not
         hand out a fresh burst allowance or release quarantined keys.
@@ -204,7 +204,7 @@ class TrafficManager:
                 limiters[state_key(_state_name(key))] = state
         return {"rate_limiters": limiters}
 
-    def import_state(self, state: Dict[str, Any]) -> int:
+    def import_state(self, state: dict[str, Any]) -> int:
         """
         Stage limiter state from a previous run; returns the entry count.
 
@@ -261,7 +261,7 @@ class TrafficManager:
     # ------------------------------------------------------------ acquisition
 
     def time_to_client_ready(
-        self, api_name: str, api: "ApiSettings", ip: str, user: Optional[str]
+        self, api_name: str, api: "ApiSettings", ip: str, user: str | None
     ) -> float:
         """Seconds until the client's IP and user quotas both have room."""
         return max(
@@ -276,8 +276,8 @@ class TrafficManager:
         *,
         rate_limited: bool = True,
         ip: str = "",
-        user: Optional[str] = None,
-    ) -> Tuple[Optional[Lease], float]:
+        user: str | None = None,
+    ) -> tuple[Lease | None, float]:
         """
         Take a key and the request's quota in one atomic step.
 
@@ -302,7 +302,7 @@ class TrafficManager:
             if self._key_is_unavailable(key_limiter, rate_limited=rate_limited):
                 continue
 
-            quota: Tuple[RateLimiter, ...] = ()
+            quota: tuple[RateLimiter, ...] = ()
             if rate_limited:
                 quota = (
                     key_limiter,

@@ -9,7 +9,7 @@ this module only constructs the app and wires those route groups in.
 import importlib.resources
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -49,9 +49,9 @@ class DashboardAPI:
         static_dir = self.www_dir / "static"
 
         # Dependencies, wired in later via the set_* methods.
-        self.metrics_collector: Optional["MetricsCollector"] = None
-        self.request_queue: Optional["RequestQueue"] = None
-        self.config_manager: Optional["ConfigManager"] = None
+        self.metrics_collector: MetricsCollector | None = None
+        self.request_queue: RequestQueue | None = None
+        self.config_manager: ConfigManager | None = None
 
         self.app = FastAPI(
             title="NyaProxy Dashboard",

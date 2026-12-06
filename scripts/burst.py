@@ -33,7 +33,6 @@ import re
 import sys
 import time
 from collections import Counter
-from typing import Dict, List, Optional, Tuple
 
 import httpx
 import uvicorn
@@ -102,8 +101,8 @@ def cmd_upstream(args: argparse.Namespace) -> None:
 
 
 async def _one_request(
-    client: httpx.AsyncClient, url: str, headers: Dict[str, str]
-) -> Tuple[Optional[int], float, Optional[str]]:
+    client: httpx.AsyncClient, url: str, headers: dict[str, str]
+) -> tuple[int | None, float, str | None]:
     start = time.monotonic()
     try:
         response = await client.get(url, headers=headers)
@@ -119,7 +118,7 @@ async def _run_burst(args: argparse.Namespace) -> None:
 
     async def task(
         client: httpx.AsyncClient,
-    ) -> Tuple[Optional[int], float, Optional[str]]:
+    ) -> tuple[int | None, float, str | None]:
         async with semaphore:
             return await _one_request(client, url, headers)
 
@@ -137,11 +136,11 @@ async def _run_burst(args: argparse.Namespace) -> None:
 
 
 def _print_burst_summary(
-    results: List[Tuple[Optional[int], float, Optional[str]]], elapsed: float
+    results: list[tuple[int | None, float, str | None]], elapsed: float
 ) -> None:
     by_status: Counter = Counter()
     errors: Counter = Counter()
-    latencies: List[float] = []
+    latencies: list[float] = []
 
     for status, latency_ms, err in results:
         if err is not None:
@@ -185,8 +184,8 @@ _SAMPLE_RE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{[^}]*\})?\s+([0-9eE+.\-]
 _LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
 
 
-def _parse_metrics(text: str) -> List[Tuple[str, Dict[str, str], float]]:
-    samples: List[Tuple[str, Dict[str, str], float]] = []
+def _parse_metrics(text: str) -> list[tuple[str, dict[str, str], float]]:
+    samples: list[tuple[str, dict[str, str], float]] = []
     for line in text.splitlines():
         if not line or line.startswith("#"):
             continue
@@ -203,10 +202,10 @@ def _parse_metrics(text: str) -> List[Tuple[str, Dict[str, str], float]]:
 
 
 def _collect_per_api(
-    samples: List[Tuple[str, Dict[str, str], float]],
-) -> Dict[str, Dict[str, float]]:
+    samples: list[tuple[str, dict[str, str], float]],
+) -> dict[str, dict[str, float]]:
     """Group samples by `api` label into a compact snapshot per API."""
-    apis: Dict[str, Dict[str, float]] = {}
+    apis: dict[str, dict[str, float]] = {}
     for name, labels, value in samples:
         api = labels.get("api")
         if api is None:
@@ -255,8 +254,8 @@ def _collect_per_api(
 
 
 def _render_watch(
-    current: Dict[str, Dict[str, float]],
-    previous: Optional[Dict[str, Dict[str, float]]],
+    current: dict[str, dict[str, float]],
+    previous: dict[str, dict[str, float]] | None,
     interval: float,
 ) -> str:
     if not current:
@@ -280,7 +279,7 @@ def _render_watch(
     lines.append(
         "  ".join(
             h.rjust(w) if i else h.ljust(w)
-            for i, (h, w) in enumerate(zip(headers, widths))
+            for i, (h, w) in enumerate(zip(headers, widths, strict=False))
         )
     )
     lines.append("  ".join("-" * w for w in widths))
@@ -314,7 +313,7 @@ def _render_watch(
         lines.append(
             "  ".join(
                 cell.rjust(w) if i else cell.ljust(w)
-                for i, (cell, w) in enumerate(zip(row, widths))
+                for i, (cell, w) in enumerate(zip(row, widths, strict=False))
             )
         )
     return "\n".join(lines) + "\n"
@@ -322,7 +321,7 @@ def _render_watch(
 
 def cmd_watch(args: argparse.Namespace) -> None:
     metrics_url = args.proxy.rstrip("/") + "/metrics"
-    previous: Optional[Dict[str, Dict[str, float]]] = None
+    previous: dict[str, dict[str, float]] | None = None
     print(f"[watch] polling {metrics_url} every {args.interval}s — Ctrl-C to stop")
 
     try:
@@ -356,7 +355,7 @@ def cmd_watch(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 
-def main(argv: Optional[List[str]] = None) -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="burst",
         description=__doc__,

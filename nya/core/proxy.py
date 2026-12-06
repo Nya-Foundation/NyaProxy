@@ -7,7 +7,7 @@ import logging
 import math
 import random
 import traceback
-from typing import TYPE_CHECKING, Dict, Optional, Union
+from typing import TYPE_CHECKING, Optional
 
 import httpx
 from starlette.responses import JSONResponse, Response, StreamingResponse
@@ -66,7 +66,7 @@ class NyaProxyCore:
 
     async def handle_request(
         self, request: "ProxyRequest"
-    ) -> Union[Response, JSONResponse, StreamingResponse]:
+    ) -> Response | JSONResponse | StreamingResponse:
         """Proxy one request; upstream and queue failures become JSON errors."""
         try:
             self.handler.prepare_request(request)
@@ -92,7 +92,7 @@ class NyaProxyCore:
             return self._error_response(e.message, 429)
         except QueueFullError as e:
             return self._error_response(e.message, 503)
-        except (asyncio.TimeoutError, RequestExpiredError):
+        except (TimeoutError, RequestExpiredError):
             return self._error_response("NyaProxy: Request timed out in queue", 504)
         except httpx.TimeoutException:
             return self._error_response("NyaProxy: Upstream request timed out", 504)
@@ -122,7 +122,7 @@ class NyaProxyCore:
         self,
         message: str,
         status_code: int = 500,
-        headers: Optional[Dict[str, str]] = None,
+        headers: dict[str, str] | None = None,
     ) -> JSONResponse:
         return JSONResponse(
             status_code=status_code, content={"error": message}, headers=headers

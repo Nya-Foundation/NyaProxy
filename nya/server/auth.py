@@ -8,7 +8,7 @@ import importlib.resources
 import json
 import secrets
 import time
-from typing import TYPE_CHECKING, Dict, List, Optional
+from typing import TYPE_CHECKING, Optional
 
 from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, JSONResponse
@@ -29,7 +29,7 @@ class SessionStore:
 
     def __init__(self, ttl: float = SESSION_TTL_SECONDS):
         self.ttl = ttl
-        self._expiry: Dict[str, float] = {}
+        self._expiry: dict[str, float] = {}
 
     def create(self) -> str:
         now = time.monotonic()
@@ -38,7 +38,7 @@ class SessionStore:
         self._expiry[token] = now + self.ttl
         return token
 
-    def is_valid(self, token: Optional[str]) -> bool:
+    def is_valid(self, token: str | None) -> bool:
         return token is not None and self._expiry.get(token, 0.0) > time.monotonic()
 
     def clear(self) -> None:
@@ -70,7 +70,7 @@ class AuthManager:
         """
         return self.config.settings.server.api_key
 
-    def usable_keys(self) -> List[str]:
+    def usable_keys(self) -> list[str]:
         """
         Configured keys that can actually authenticate, in configured order.
 
@@ -91,7 +91,7 @@ class AuthManager:
             if isinstance(entry, str) and entry.strip()
         ]
 
-    def master_key(self) -> Optional[str]:
+    def master_key(self) -> str | None:
         """
         The single credential allowed on the admin surfaces.
 
@@ -168,7 +168,7 @@ class AuthManager:
         except TypeError:
             return False
 
-    def login(self, key: str) -> Optional[str]:
+    def login(self, key: str) -> str | None:
         """Start a session for the master key; None when the key is wrong."""
         if self.is_auth_disabled() or not self.verify_api_key(key, verify_master=True):
             return None

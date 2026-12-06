@@ -10,7 +10,7 @@ bounded ring buffer of recent requests, used purely for the dashboard's
 
 import time
 from collections import defaultdict, deque
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any
 
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -44,7 +44,7 @@ _M_QUEUE = "nyaproxy_queue_hits"
 _M_KEY = "nyaproxy_key_requests"
 
 
-def _blank_api() -> Dict[str, Any]:
+def _blank_api() -> dict[str, Any]:
     """Zero-valued metric bucket for one API."""
     return {
         "requests": 0.0,
@@ -70,11 +70,11 @@ class MetricsCollector:
     def __init__(self) -> None:
         self.start_time = time.time()
         self.registry = CollectorRegistry()
-        self.request_history: Deque[Dict[str, Any]] = deque(maxlen=_HISTORY_SIZE)
+        self.request_history: deque[dict[str, Any]] = deque(maxlen=_HISTORY_SIZE)
 
         # Last request timestamp per API — tracked on write so the dashboard
         # never has to scan the history ring buffer.
-        self._last_request: Dict[str, float] = {}
+        self._last_request: dict[str, float] = {}
 
         self._requests = Counter(
             _M_REQUESTS,
@@ -123,7 +123,7 @@ class MetricsCollector:
     # ----------------------------------------------------------------- write
 
     def record_request(
-        self, api_name: str, api_key: str, path: Optional[str] = None
+        self, api_name: str, api_key: str, path: str | None = None
     ) -> None:
         """
         Record a request being sent to an upstream API.
@@ -156,7 +156,7 @@ class MetricsCollector:
         api_key: str,
         status_code: int,
         elapsed: float,
-        path: Optional[str] = None,
+        path: str | None = None,
     ) -> None:
         """Record a response received from an upstream API."""
         self._responses.labels(api=api_name, status=str(status_code)).inc()
@@ -189,19 +189,19 @@ class MetricsCollector:
         """Render all metrics in the Prometheus exposition format."""
         return generate_latest(self.registry)
 
-    def get_recent_history(self, count: int = 100) -> List[Dict[str, Any]]:
+    def get_recent_history(self, count: int = 100) -> list[dict[str, Any]]:
         """Return the most recent request/response events."""
         return list(self.request_history)[-count:]
 
-    def get_api_metrics(self, api_name: str) -> Dict[str, Any]:
+    def get_api_metrics(self, api_name: str) -> dict[str, Any]:
         """Return a metrics summary for a single API."""
         return self._format_api(self._snapshot().get(api_name, _blank_api()))
 
-    def get_all_metrics(self) -> Dict[str, Any]:
+    def get_all_metrics(self) -> dict[str, Any]:
         """Return global and per-API metrics formatted for the dashboard."""
         snapshot = self._snapshot()
 
-        apis: Dict[str, Any] = {}
+        apis: dict[str, Any] = {}
         total_requests = total_errors = 0
         total_rate_limit_hits = total_queue_hits = 0
 
@@ -256,9 +256,9 @@ class MetricsCollector:
 
     # --------------------------------------------------------------- private
 
-    def _snapshot(self) -> Dict[str, Dict[str, Any]]:
+    def _snapshot(self) -> dict[str, dict[str, Any]]:
         """Collect every metric into a per-API dict in a single pass."""
-        apis: Dict[str, Dict[str, Any]] = defaultdict(_blank_api)
+        apis: dict[str, dict[str, Any]] = defaultdict(_blank_api)
 
         for metric in self.registry.collect():
             for sample in metric.samples:
@@ -288,7 +288,7 @@ class MetricsCollector:
         return apis
 
     @staticmethod
-    def _format_api(bucket: Dict[str, Any]) -> Dict[str, Any]:
+    def _format_api(bucket: dict[str, Any]) -> dict[str, Any]:
         """Turn one raw metric bucket into a formatted API summary."""
         status_codes = {int(code): int(n) for code, n in bucket["responses"].items()}
         success = sum(n for code, n in status_codes.items() if 200 <= code < 300)

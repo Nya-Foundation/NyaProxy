@@ -12,7 +12,6 @@ import os
 import shutil
 import signal
 from pathlib import Path
-from typing import Optional
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -49,10 +48,10 @@ class NyaProxyApp:
 
     def __init__(
         self,
-        config_path: Optional[str] = None,
-        remote_url: Optional[str] = None,
-        remote_api_key: Optional[str] = None,
-        remote_app_name: Optional[str] = None,
+        config_path: str | None = None,
+        remote_url: str | None = None,
+        remote_api_key: str | None = None,
+        remote_app_name: str | None = None,
         host: str = DEFAULT_HOST,
         port: int = DEFAULT_PORT,
     ):
@@ -68,7 +67,7 @@ class NyaProxyApp:
         self.core = NyaProxyCore(
             config=self.config, metrics_collector=self.metrics_collector
         )
-        self.dashboard: Optional[DashboardAPI] = None
+        self.dashboard: DashboardAPI | None = None
 
         self.app = self._create_main_app()
 
@@ -349,7 +348,7 @@ def parse_args():
     return parser.parse_args()
 
 
-def _resolve_config_path(requested: Optional[str], *, create: bool) -> str:
+def _resolve_config_path(requested: str | None, *, create: bool) -> str:
     """
     The local configuration file to use.
 
@@ -414,7 +413,7 @@ def main():
             port=port,
         )
     except ConfigurationError as e:
-        raise SystemExit("Invalid configuration:\n  " + "\n  ".join(e.errors))
+        raise SystemExit("Invalid configuration:\n  " + "\n  ".join(e.errors)) from None
 
     if args.check_config:
         print(f"Configuration valid: {remote_url or config_path}")

@@ -5,7 +5,8 @@ Header processing utilities for NyaProxy.
 import ipaddress
 import logging
 import re
-from typing import Any, Dict, Iterable, Optional, Set
+from collections.abc import Iterable
+from typing import Any
 
 from httpx import Headers
 
@@ -25,7 +26,7 @@ class HeaderUtils:
     _EXCLUDED_HEADERS = EXCLUDED_REQUEST_HEADERS
 
     @staticmethod
-    def parse_source_ip_address(headers: Headers) -> Optional[str]:
+    def parse_source_ip_address(headers: Headers) -> str | None:
         """
         Extract the source IP address from request headers.
 
@@ -66,9 +67,7 @@ class HeaderUtils:
         return None
 
     @staticmethod
-    def is_trusted_proxy(
-        peer_ip: Optional[str], trusted_proxies: Iterable[str]
-    ) -> bool:
+    def is_trusted_proxy(peer_ip: str | None, trusted_proxies: Iterable[str]) -> bool:
         """Return whether the direct socket peer may supply forwarding headers.
 
         Entries may be individual IPv4/IPv6 addresses or CIDR networks. Invalid
@@ -102,7 +101,7 @@ class HeaderUtils:
             return False
 
     @staticmethod
-    def extract_required_variables(header_templates: Dict[str, Any]) -> Set[str]:
+    def extract_required_variables(header_templates: dict[str, Any]) -> set[str]:
         """
         Extract variable names required by header templates.
 
@@ -126,9 +125,9 @@ class HeaderUtils:
 
     @staticmethod
     def process_headers(
-        header_templates: Dict[str, Any],
-        variable_values: Dict[str, Any],
-        original_headers: Optional[Dict[str, str]] = None,
+        header_templates: dict[str, Any],
+        variable_values: dict[str, Any],
+        original_headers: dict[str, str] | None = None,
     ) -> Headers:
         """
         Process headers with variable substitution.
@@ -178,7 +177,7 @@ class HeaderUtils:
     @staticmethod
     def _substitute_variables(
         template: str,
-        variable_values: Dict[str, Any],
+        variable_values: dict[str, Any],
     ) -> str:
         """
         Substitute variables in a template string.

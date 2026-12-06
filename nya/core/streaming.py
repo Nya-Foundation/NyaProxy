@@ -3,7 +3,7 @@ Relaying upstream responses to the client.
 """
 
 import logging
-from typing import Callable, List
+from collections.abc import Callable
 
 import httpx
 from starlette.responses import StreamingResponse
@@ -39,7 +39,7 @@ class UpstreamStreamingResponse(StreamingResponse):
         )
         apply_response_headers(self, upstream.headers, streaming=True)
         self._upstream = upstream
-        self._on_close: List[Callable[[], None]] = []
+        self._on_close: list[Callable[[], None]] = []
         self._closed = False
 
     @staticmethod

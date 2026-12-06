@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from collections import deque
-from typing import Any, Deque, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 from ..common.exceptions import ConfigurationError
 
@@ -30,36 +30,36 @@ class RateLimiter:
         "d": 86400,
     }
 
-    def __init__(self, rate_limit: Optional[Union[str, List[str]]] = None):
+    def __init__(self, rate_limit: str | list[str] | None = None):
         """
         Args:
             rate_limit: One limit (e.g. "10/m", "1/5s") or a list of them. Every
                 window in a list is enforced independently, so one key can
                 carry both a per-minute and a per-day quota.
         """
-        self.request_timestamps: Deque[float] = deque()
+        self.request_timestamps: deque[float] = deque()
         self.last_accessed = time.time()
 
         # Deadline for the concurrency lock, or None when unlocked. The lock
         # expires so a missed release cannot cost the credential forever.
-        self._locked_until: Optional[float] = None
+        self._locked_until: float | None = None
         # Cool-down deadline (block_for); independent of the request windows
         # so it also works on unlimited limiters.
         self.blocked_until = 0.0
 
         self.configure(rate_limit)
 
-    def configure(self, rate_limit: Optional[Union[str, List[str]]]) -> None:
+    def configure(self, rate_limit: str | list[str] | None) -> None:
         """Apply a limit, keeping recorded requests, lock, and cool-down."""
         if isinstance(rate_limit, (list, tuple)):
-            raw_limits: List[Optional[str]] = list(rate_limit) or [None]
+            raw_limits: list[str | None] = list(rate_limit) or [None]
         else:
             raw_limits = [rate_limit]
 
         parsed = [self._parse_rate_limit(item) for item in raw_limits]
 
         # "0" and zero-length windows do not limit anything.
-        self.windows: List[Tuple[int, int]] = [
+        self.windows: list[tuple[int, int]] = [
             (limit, seconds) for limit, seconds in parsed if limit > 0 and seconds > 0
         ]
 
@@ -79,7 +79,7 @@ class RateLimiter:
 
     @staticmethod
     def _format_rate_limit(
-        rate_limit: Optional[Union[str, List[str]]],
+        rate_limit: str | list[str] | None,
     ) -> str:
         """Human-readable form used by repr and the persisted state."""
         if rate_limit is None:
@@ -88,7 +88,7 @@ class RateLimiter:
             return ",".join(str(item) for item in rate_limit) or "0/s"
         return str(rate_limit)
 
-    def _parse_rate_limit(self, rate_limit: Optional[str]) -> Tuple[int, int]:
+    def _parse_rate_limit(self, rate_limit: str | None) -> tuple[int, int]:
         """
         Parse a rate limit string into ``(requests, window_seconds)``.
 
@@ -211,7 +211,7 @@ class RateLimiter:
             return False
         return True
 
-    def lock(self, ttl: Optional[float] = None) -> None:
+    def lock(self, ttl: float | None = None) -> None:
         """
         Take the limiter exclusively for at most ``ttl`` seconds.
         """
@@ -247,7 +247,7 @@ class RateLimiter:
         self.touch()
         self.blocked_until = max(self.blocked_until, time.time() + duration)
 
-    def _clean_old_timestamps(self, current_time: Optional[float] = None) -> None:
+    def _clean_old_timestamps(self, current_time: float | None = None) -> None:
         """
         Remove timestamps outside current window.
         """
@@ -276,7 +276,7 @@ class RateLimiter:
             return blocked_wait
 
         timestamps = list(self.request_timestamps)
-        waits: List[float] = []
+        waits: list[float] = []
         for limit, seconds in self.windows:
             window_start = current_time - seconds
             in_window = [
@@ -301,7 +301,7 @@ class RateLimiter:
         self.request_timestamps = deque()
         self.blocked_until = 0.0
 
-    def export_state(self) -> Optional[Dict[str, Any]]:
+    def export_state(self) -> dict[str, Any] | None:
         """
         Snapshot the state worth surviving a restart, or ``None`` if there is
         nothing to keep.
@@ -326,7 +326,7 @@ class RateLimiter:
             "blocked_until": blocked_until,
         }
 
-    def restore_state(self, state: Dict[str, Any]) -> None:
+    def restore_state(self, state: dict[str, Any]) -> None:
         """
         Re-apply a snapshot from ``export_state``.
 

@@ -4,7 +4,7 @@ Data models for request handling in NyaProxy.
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Optional, Self
+from typing import TYPE_CHECKING, Self
 
 from httpx import Headers
 
@@ -50,7 +50,7 @@ class ProxyRequest:
         self._rate_limited = False
 
         # Credential the client presented, and the upstream key selected.
-        self.user: Optional[str] = None
+        self.user: str | None = None
         self.api_key = ""
 
     @classmethod

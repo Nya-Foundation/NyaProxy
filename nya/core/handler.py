@@ -4,7 +4,7 @@ Request preparation: routing, policy checks, and upstream header/body rewriting.
 
 import logging
 import random
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import orjson
@@ -69,7 +69,7 @@ class RequestHandler:
             request.priority = 2
 
     @staticmethod
-    def parse_request(request: ProxyRequest, settings: "Settings") -> Tuple[str, str]:
+    def parse_request(request: ProxyRequest, settings: "Settings") -> tuple[str, str]:
         """
         Resolve ``/api/<segment>/<rest>`` to ``(api_name, "/<rest>")``.
 
@@ -87,9 +87,7 @@ class RequestHandler:
             return "", "/"
         return api_name, f"/{rest}"
 
-    def validate_request_policy(
-        self, request: ProxyRequest
-    ) -> Optional[Tuple[int, str]]:
+    def validate_request_policy(self, request: ProxyRequest) -> tuple[int, str] | None:
         """
         Check a prepared request against its API's method and path policy.
 
@@ -115,7 +113,7 @@ class RequestHandler:
         return 403, "NyaProxy: The request path is prohibited for this API"
 
     @staticmethod
-    def _matches_path(path: str, patterns: List[str]) -> bool:
+    def _matches_path(path: str, patterns: list[str]) -> bool:
         """Match exact paths and explicit trailing-``*`` prefixes."""
         for pattern in patterns or []:
             if pattern == "*" or pattern == path:
@@ -125,7 +123,7 @@ class RequestHandler:
         return False
 
     @staticmethod
-    def get_proxy_api_key(request: ProxyRequest) -> Optional[str]:
+    def get_proxy_api_key(request: ProxyRequest) -> str | None:
         """The credential the client presented to NyaProxy, if any."""
         authorization = request.headers.get("Authorization")
         return authorization.split("Bearer ")[-1] if authorization else None
@@ -175,5 +173,5 @@ class RequestHandler:
             )
         except Exception as e:
             raise VariablesConfigurationError(
-                f"Header processing failed for {request.api_name}: {str(e)}"
-            )
+                f"Header processing failed for {request.api_name}: {e}"
+            ) from e

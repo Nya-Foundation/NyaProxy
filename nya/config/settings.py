@@ -8,7 +8,7 @@ immutable snapshot: reloading builds a new one rather than mutating in place.
 
 import re
 from functools import cached_property
-from typing import Annotated, Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -86,13 +86,13 @@ class TimeoutSettings(_Model):
 
 
 class ServerSettings(_Model):
-    api_key: Union[
-        None,
-        Annotated[str, StringConstraints(min_length=1)],
-        Annotated[
+    api_key: (
+        None
+        | Annotated[str, StringConstraints(min_length=1)]
+        | Annotated[
             list[Annotated[str, StringConstraints(min_length=1)]], Field(min_length=1)
-        ],
-    ] = Field(
+        ]
+    ) = Field(
         None,
         description=(
             "Key or keys that authenticate clients. The first one is the master "
@@ -112,7 +112,7 @@ class ServerSettings(_Model):
     timeouts: TimeoutSettings = TimeoutSettings()
 
     @property
-    def master_key(self) -> Optional[str]:
+    def master_key(self) -> str | None:
         """
         The first configured key, or None when it is absent or blank.
 
@@ -170,7 +170,7 @@ class RateLimitSettings(_Model):
 
 class RetrySettings(_Model):
     enabled: bool = True
-    mode: Optional[Literal["default", "backoff", "key_rotation"]] = Field(
+    mode: Literal["default", "backoff", "key_rotation"] | None = Field(
         None,
         deprecated=True,
         description="Deprecated and ignored; kept so existing configs validate.",
@@ -265,9 +265,9 @@ class ApiSettings(PolicySettings):
     headers: dict[str, str] = Field(
         min_length=1, description="Upstream headers; values may use ${{variable}}"
     )
-    variables: dict[
-        str, Annotated[list[Union[str, int, float]], Field(min_length=1)]
-    ] = Field(min_length=1)
+    variables: dict[str, Annotated[list[str | int | float], Field(min_length=1)]] = (
+        Field(min_length=1)
+    )
     key_weights: list[int] = Field(
         [],
         description=("Selection weights in key order, used by the 'weighted' strategy"),
