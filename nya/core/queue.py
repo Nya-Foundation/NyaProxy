@@ -259,8 +259,22 @@ class RequestQueue:
 
         request.api_key = lease.key
         request.attempts += 1
+        attempt = asyncio.ensure_future(self._processor(request))
         try:
-            response = await self._processor(request)
+            # Stop waiting on the upstream as soon as the client is gone.
+            await asyncio.wait(
+                {attempt, request.future}, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            abandoned = not attempt.done()
+            if abandoned:
+                attempt.cancel()
+                lease.release(refund=True)
+        if abandoned:
+            return
+
+        try:
+            response = attempt.result()
         except Exception as e:
             lease.release(refund=True)
             if not request.future.done():

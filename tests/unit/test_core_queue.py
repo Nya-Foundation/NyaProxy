@@ -267,21 +267,44 @@ async def test_response_for_a_departed_client_is_closed_and_refunded(
     config.keys = ["only-key"]
     config.key_rate_limits = ["1/h"]
     upstream = FakeUpstream()
-    started = asyncio.Event()
 
-    async def slow_stream(request):
-        started.set()
-        await asyncio.sleep(0.05)
+    async def answer_as_the_client_leaves(request):
+        request.future.cancel()
         return UpstreamStreamingResponse(upstream)
 
-    queue = make_queue(slow_stream)
-    _, future = await submit(queue, config)
-    await started.wait()
-    future.cancel()
-    await asyncio.sleep(0.1)
+    queue = make_queue(answer_as_the_client_leaves)
+    await submit(queue, config)
+    await asyncio.sleep(0.05)
 
     assert upstream.closed
     assert not key_limiter(queue.control, config, "only-key").request_timestamps
+
+
+async def test_attempt_in_flight_is_cancelled_when_the_client_leaves(
+    config, make_queue
+):
+    config.keys = ["only-key"]
+    config.key_concurrency = False
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def never_answers(request):
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    queue = make_queue(never_answers)
+    _, future = await submit(queue, config)
+    await started.wait()
+    limiter = key_limiter(queue.control, config, "only-key")
+    assert limiter.locked
+
+    future.cancel()
+    await asyncio.wait_for(cancelled.wait(), 0.5)
+
+    assert not limiter.locked
 
 
 async def test_request_whose_client_left_while_queued_never_takes_a_key(

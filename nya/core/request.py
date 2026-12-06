@@ -80,7 +80,7 @@ class RequestExecutor:
         # also keeps the active-request gauge balanced.
         try:
             upstream = await self._send(request)
-        except Exception:
+        except BaseException:
             record(0)
             raise
 
@@ -104,7 +104,7 @@ class RequestExecutor:
 
         try:
             response = await self._buffer(upstream)
-        except Exception:
+        except BaseException:
             record(0)
             raise
         record(upstream.status_code)

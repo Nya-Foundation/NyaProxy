@@ -19,7 +19,12 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse, Response
 
 from .. import __version__
-from ..common.constants import DEFAULT_CONFIG_NAME, DEFAULT_HOST, DEFAULT_PORT
+from ..common.constants import (
+    DEFAULT_CONFIG_NAME,
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    SESSION_COOKIE,
+)
 from ..common.exceptions import ConfigurationError
 from ..common.logging import configure_logging
 from ..common.models import ProxyRequest
@@ -29,7 +34,7 @@ from ..core.proxy import NyaProxyCore
 from ..dashboard.api import DashboardAPI
 from ..services.metrics import PROMETHEUS_CONTENT_TYPE, MetricsCollector
 from ..services.state import load_state, resolve_state_path, save_state
-from .auth import SESSION_COOKIE, SESSION_TTL_SECONDS, AuthManager, AuthMiddleware
+from .auth import SESSION_TTL_SECONDS, AuthManager, AuthMiddleware
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +43,13 @@ logger = logging.getLogger(__name__)
 configure_logging()
 
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+async def _client_disconnected(request: Request) -> None:
+    """Return once the client has closed the connection."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
 
 #: ``server`` sections read once at startup; changing them needs a restart.
 _RESTART_ONLY_SECTIONS = ("cors", "proxy", "timeouts", "dashboard")
@@ -176,9 +188,17 @@ class NyaProxyApp:
             name="proxy_request",
         )
         async def proxy_request(request: Request):
-            return await self.core.handle_request(
-                await ProxyRequest.from_request(request)
+            work = asyncio.ensure_future(
+                self.core.handle_request(await ProxyRequest.from_request(request))
             )
+            gone = asyncio.ensure_future(_client_disconnected(request))
+            try:
+                await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+                # Nobody is left to read a reply; cancelling frees the key.
+                return work.result() if work.done() else Response(status_code=499)
+            finally:
+                work.cancel()
+                gone.cancel()
 
     def _warn_if_unauthenticated(self) -> None:
         if self.auth.is_auth_disabled():
