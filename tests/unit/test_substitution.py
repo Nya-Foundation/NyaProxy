@@ -1,13 +1,6 @@
 import pytest
 
-from nya.utils.substitution import (
-    _check_rule_conditions,
-    _contains_value,
-    _process_value_references,
-    _remove_field,
-    _set_field,
-    apply_body_substitutions,
-)
+from nya.utils.substitution import apply_body_substitutions
 
 
 def apply_one_condition(body, condition):
@@ -32,25 +25,25 @@ def test_invalid_or_non_json_bodies_are_returned_unchanged():
     assert apply_body_substitutions({"a": 1}, []) == {"a": 1}
 
 
-def test_malformed_rules_and_unknown_operations_are_ignored():
+def test_rules_that_cannot_be_applied_are_skipped():
     body = {"a": 1}
 
-    assert apply_body_substitutions(body, [{"operation": "set", "path": "b"}]) == body
-    assert (
-        apply_body_substitutions(
-            body, [{"name": "missing value", "operation": "set", "path": "b"}]
-        )
-        == body
-    )
-    assert (
-        apply_body_substitutions(
-            body, [{"name": "unknown", "operation": "move", "path": "b"}]
-        )
-        == body
-    )
+    for rule in (
+        {"operation": "set", "path": "b"},
+        {"name": "no operation", "path": "b", "value": 1},
+        {"name": "unknown", "operation": "move", "path": "b", "value": 1},
+        {
+            "name": "bad condition",
+            "operation": "set",
+            "path": "b",
+            "value": 1,
+            "conditions": [{"field": "a"}],
+        },
+    ):
+        assert apply_body_substitutions(body, [rule]) == body
 
 
-def test_set_remove_and_legacy_operations_apply_in_order_without_mutating_input():
+def test_rules_apply_in_order_without_mutating_input():
     original = {"model": "small", "drop": True, "items": [{"name": "old"}]}
 
     result = apply_body_substitutions(
@@ -64,13 +57,13 @@ def test_set_remove_and_legacy_operations_apply_in_order_without_mutating_input(
             },
             {
                 "name": "add alias",
-                "operation": "add",
+                "operation": "set",
                 "path": "meta.model",
                 "value": "${{model}}",
             },
             {
                 "name": "replace alias",
-                "operation": "replace",
+                "operation": "set",
                 "path": "summary",
                 "value": "Using ${{model}} with ${{items}}",
             },
@@ -231,52 +224,49 @@ def test_value_references_handle_missing_invalid_nested_and_binary_json_values()
     assert result["derived"]["embedded"] == "items=[1, 2] bad="
 
 
-def test_private_helpers_cover_navigation_and_error_edges(monkeypatch):
-    assert _check_rule_conditions({"a": 1}, [{"field": "a"}]) is True
-    assert (
-        _check_rule_conditions(
-            {"a": 1}, [{"field": "a", "operator": "gt", "value": "bad"}]
-        )
-        is False
+def set_at(body, path, value):
+    return apply_body_substitutions(
+        body, [{"name": "set", "operation": "set", "path": path, "value": value}]
     )
 
-    assert _contains_value("abc", "b") is True
-    assert _contains_value(("a", "b"), "b") is True
-    assert _contains_value({"a": 1}, "a") is True
-    assert _contains_value(3, 3) is True
 
-    assert _set_field({"items": []}, "items[2]", "x") == {"items": [None, None, "x"]}
-    assert _set_field([], "1.name", "nya") == [{}, {"name": "nya"}]
-    assert _set_field({"a": 1}, ".", "ignored") == {"a": 1}
-    assert _set_field({"items": []}, "items.name.value", "x") == {"items": []}
-
-    assert _remove_field({"items": ["a", "b"]}, "items[1]") == {"items": ["a"]}
-    assert _remove_field({"items": ["a"]}, "items.name") == {"items": ["a"]}
-    assert _remove_field({"items": [{"x": 1}]}, "items[0].x") == {"items": [{}]}
-    assert _remove_field({"items": [1]}, "items[0].x") == {"items": [1]}
-    assert _remove_field({"items": [1]}, "items[0].x[") == {"items": [1]}
-
-    assert _process_value_references(["${{a}}", 2], {"a": 1}) == [1, 2]
-    assert _process_value_references("${{[}}", {"a": 1}) is None
-    assert _process_value_references("plain", {"a": 1}) == "plain"
-
-    def broken_sub(*args, **kwargs):
-        raise RuntimeError("regex broke")
-
-    monkeypatch.setattr("nya.utils.substitution.re.sub", broken_sub)
-    assert _process_value_references("x ${{a}}", {"a": 1}) == "x ${{a}}"
+def remove_at(body, path):
+    return apply_body_substitutions(
+        body, [{"name": "remove", "operation": "remove", "path": path}]
+    )
 
 
-def test_apply_continues_when_operation_raises(monkeypatch):
-    def broken_set(*args, **kwargs):
-        raise RuntimeError("set failed")
+def test_set_creates_the_path_it_needs():
+    assert set_at({"items": []}, "items[2]", "x") == {"items": [None, None, "x"]}
+    assert set_at([], "1.name", "nya") == [{}, {"name": "nya"}]
+    assert set_at({"a": 1}, ".", "ignored") == {"a": 1}
+    assert set_at({"items": []}, "items.name.value", "x") == {"items": []}
 
-    monkeypatch.setattr("nya.utils.substitution._set_field", broken_set)
 
-    assert apply_body_substitutions(
-        {"a": 1},
-        [
-            {"name": "broken", "operation": "set", "path": "b", "value": 2},
-            {"name": "ignored", "operation": "unknown", "path": "c"},
-        ],
-    ) == {"a": 1}
+def test_remove_leaves_missing_fields_alone():
+    assert remove_at({"items": ["a", "b"]}, "items[1]") == {"items": ["a"]}
+    assert remove_at({"items": ["a"]}, "items.name") == {"items": ["a"]}
+    assert remove_at({"items": [{"x": 1}]}, "items[0].x") == {"items": [{}]}
+    assert remove_at({"items": [1]}, "items[0].x") == {"items": [1]}
+    assert remove_at({"items": [1]}, "items[0].x[") == {"items": [1]}
+    assert remove_at({"user": None}, "user") == {"user": None}
+
+
+def test_references_resolve_inside_lists_and_copy_what_they_reference():
+    result = set_at({"a": [1]}, "b", ["${{a}}", 2, "${{[}}", "plain"])
+
+    assert result["b"] == [[1], 2, None, "plain"]
+    assert result["b"][0] is not result["a"]
+
+
+def test_contains_works_on_strings_collections_and_scalars():
+    for body in ({"value": "abc"}, {"value": ["a", "b"]}, {"value": {"b": 1}}):
+        condition = {"field": "value", "operator": "contains", "value": "b"}
+        assert apply_one_condition(body, condition)["matched"] is True
+    condition = {"field": "value", "operator": "contains", "value": 3}
+    assert apply_one_condition({"value": 3}, condition)["matched"] is True
+
+
+def test_comparison_against_an_incomparable_value_does_not_match():
+    condition = {"field": "a", "operator": "gt", "value": "bad"}
+    assert "matched" not in apply_one_condition({"a": 1}, condition)

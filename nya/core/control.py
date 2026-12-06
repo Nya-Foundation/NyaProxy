@@ -115,9 +115,9 @@ class TrafficManager:
         source = (tuple(api.keys), api.load_balancing_strategy, tuple(api.key_weights))
         lb = self.load_balancers.get(api_name)
         if lb is None or self._balancer_sources.get(api_name) != source:
-            lb = LoadBalancer(api.keys, api.load_balancing_strategy)
-            if api.key_weights:
-                lb.set_weights(list(api.key_weights))
+            lb = LoadBalancer(
+                api.keys, api.load_balancing_strategy, list(api.key_weights)
+            )
             self.load_balancers[api_name] = lb
             self._balancer_sources[api_name] = source
         return lb
