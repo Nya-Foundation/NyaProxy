@@ -53,7 +53,7 @@ jobs:
 
       - name: Create release
         id: semantic-release
-        uses: python-semantic-release/python-semantic-release@v9
+        uses: python-semantic-release/python-semantic-release@v10
         with:
           github_token: ${{ steps.generate-token.outputs.token }}
 
