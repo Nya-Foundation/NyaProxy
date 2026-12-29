@@ -114,7 +114,7 @@ NyaProxy 功能已完备，处于维护模式：会继续修复缺陷和安全�
 请阅读 [CONTRIBUTING.md](https://github.com/Nya-Foundation/NyaProxy/blob/main/CONTRIBUTING.md)。
 问题与缺陷报告请提交到
 [issue tracker](https://github.com/Nya-Foundation/NyaProxy/issues)，或前往
-[Nya Foundation Discord](https://discord.gg/jXAxVPSs7K)。
+[Nya Foundation Discord](https://discord.com/invite/pqxuEWEa8h)。
 
 ## 许可证
 
