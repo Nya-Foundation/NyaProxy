@@ -122,7 +122,7 @@ memory, so run one instance per pool of keys.
 See [CONTRIBUTING.md](https://github.com/Nya-Foundation/NyaProxy/blob/main/CONTRIBUTING.md).
 Questions and bug reports go to the
 [issue tracker](https://github.com/Nya-Foundation/NyaProxy/issues) or the
-[Nya Foundation Discord](https://discord.gg/jXAxVPSs7K).
+[Nya Foundation Discord](https://discord.com/invite/pqxuEWEa8h).
 
 ## License
 

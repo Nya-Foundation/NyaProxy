@@ -125,7 +125,7 @@ NyaProxy は透過的なキープールプロキシであり、LLM ゲートウ�
 [CONTRIBUTING.md](https://github.com/Nya-Foundation/NyaProxy/blob/main/CONTRIBUTING.md)
 を参照してください。質問やバグ報告は
 [issue tracker](https://github.com/Nya-Foundation/NyaProxy/issues) または
-[Nya Foundation Discord](https://discord.gg/jXAxVPSs7K) へどうぞ。
+[Nya Foundation Discord](https://discord.com/invite/pqxuEWEa8h) へどうぞ。
 
 ## ライセンス
 
